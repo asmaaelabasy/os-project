@@ -1,0 +1,37 @@
+// Unit tests for collector.rs.
+// As a child module, they can use the collector's private functions through `super`.
+use super::*;
+
+#[test]
+fn name_with_brackets_and_cpu_fields_are_parsed() {
+    let stat = "4321 (my (weird) app) S 1 4321 4321 0 -1 4194560 100 0 0 0 7 3 0 0 20 0 1 0 5000 1000000 250";
+    let f = parse_stat(stat).expect("should parse");
+    assert_eq!(f.name, "my (weird) app");
+    assert_eq!(f.ppid, 1);
+    assert_eq!(f.state, ProcState::Sleeping);
+    assert_eq!(f.cpu_ticks, 10); // 7 + 3
+    assert_eq!(f.start_time, 5000);
+}
+
+#[test]
+fn truncated_stat_is_rejected() {
+    assert!(parse_stat("1 (bash) S 0").is_none());
+}
+
+#[test]
+fn field_below_three_is_none() {
+    let rest = vec!["S", "1"];
+    assert_eq!(field(&rest, 1), None);
+}
+
+#[test]
+fn vmrss_is_found() {
+    let status = "Name:\tsleep\nVmRSS:\t    8092 kB\nThreads:\t1\n";
+    assert_eq!(vmrss_field(status).map(str::trim), Some("8092 kB"));
+}
+
+#[test]
+fn vmrss_is_missing_for_a_zombie() {
+    let status = "Name:\tpython3\nState:\tZ (zombie)\n";
+    assert_eq!(vmrss_field(status), None);
+}

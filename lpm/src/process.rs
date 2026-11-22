@@ -50,7 +50,11 @@ impl ProcState {
 pub struct Process {
     pub pid: i32,
     pub ppid: i32,
+    pub uid: u32, //owner's user number
     pub state: ProcState,
     pub name: String,
     pub rss_kb: u64,
+    pub cpu_ticks: u64,   // utime + stime: total CPU time so far (fields 14 + 15)
+    pub start_time: u64,  // when it started, in ticks after boot (field 22)
+    pub cpu_percent: f64, // calculated from two snapshots; 0 until then
 }

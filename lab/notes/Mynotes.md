@@ -63,3 +63,4 @@ When asked about a single process (-p 19926), ps still opened the /proc folder o
 
 
 
+"Kernel threads are owned by root, have no command line and no user memory, and ignore signals. Under WSL2 they are not visible, because the Ubuntu distribution runs in its own PID namespace; on standard Linux, ps lists them in brackets (e.g. [kworker/0:1])."
