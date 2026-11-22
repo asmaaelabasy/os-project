@@ -1,0 +1,65 @@
+# Tool 1: ps (process status)
+
+## Environment
+- Ubuntu on WSL2, kernel 6.18.58.1-microsoft-standard-WSL2 (see notes/versions.txt)
+- ps version: (copy from notes/versions.txt)
+- Test lab started with `source lab.sh`; sleeper process PID 19926 used as the example.
+
+## What I did (method)
+1. Started the test lab: 13 fake processes, each in a known situation
+   (busy, sleeping, family, zombie, stopped, memory-heavy, waiting, locked, port 8080).
+2. Asked ps about one process:
+   `ps -o pid,ppid,stat,rss,comm -p 19926`
+3. Watched which files ps opens, using strace:
+   `strace -e trace=openat ps -o pid,stat,comm -p 19926`
+4. Read the raw kernel file myself:
+   `cat /proc/19926/stat`
+5. Compared the memory value with a second kernel file:
+   `grep VmRSS /proc/19926/status`
+
+## What I observed
+- ps output: PID 19926, PPID 19547, STAT S, RSS 8092 KB, COMMAND sleep.
+- strace showed ps first loads its libraries, including libproc2
+  (the procps library that reads /proc), then opens /proc/<PID>/ for each process
+  and reads four files inside it: stat, status, environ, cmdline.
+- Even when asked about ONE process (-p 19926), ps opened the folders of MANY
+  processes: it reads everything, then filters.
+- /proc/19926/stat is one line of ~52 space-separated values with no labels:
+  position 1 = PID (19926), 2 = name (sleep), 3 = state (S), 4 = parent (19547),
+  22 = start time (607184 ticks), 23 = virtual memory (18075648 bytes),
+  24 = resident memory in pages (1994).
+- Memory mismatch: stat gives 1994 pages × 4 KB = 7976 KB, but ps showed 8092 KB.
+  /proc/19926/status contains "VmRSS: 8092 kB" → ps takes memory from status, not stat.
+
+## Findings (for the survey)
+- ps is a formatter over /proc: it reads kernel files and prints selected fields.
+- It is a one-time snapshot; values do not update.
+- It shows raw codes (S, T, Z) with no explanation (gap G2).
+- It only displays; acting on a process needs another tool and the PID
+  copied by hand (gap G1).
+- It scans all processes even when one is requested (efficiency observation).
+- The same information exists in two kernel files with slightly different
+  precision (stat vs status); tools choose different sources.
+
+## Lessons for my LPM
+- List processes by reading the number-named folders in /proc.
+- Read name, state and parent from /proc/<PID>/stat
+  (split at the LAST ')' because names can contain brackets).
+- Read memory from the VmRSS line in /proc/<PID>/status, to match ps.
+- When checking a single process (e.g. right before a kill), open only
+  /proc/<PID>/ directly instead of scanning everything.
+- Skip processes that disappear while being read, instead of crashing.
+
+## Next steps
+1. Build mini-ps in lpm/src/main.rs (reads stat + status) and run `cargo run`.
+2. Compare: `ps -o pid,ppid,stat,rss,comm -p 19926` vs `cargo run | grep 19926`.
+3. If they match, save with git (`git add .` and `git commit`).
+4. Cycle 2: study top (live refresh, CPU %), then add live refresh and CPU % to the LPM.
+
+
+----------------------
+
+When asked about a single process (-p 19926), ps still opened the /proc folder of every process and read four files in each (stat, status, environ, cmdline), then printed only the requested one. It reads all processes and filters afterwards
+
+
+
