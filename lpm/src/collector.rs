@@ -17,7 +17,8 @@ const FIELD_PPID: usize = 4;
 const FIELD_UTIME: usize = 14; // NEW: CPU time running its own code (ticks)
 const FIELD_STIME: usize = 15; // NEW: CPU time the kernel spent for it (ticks)
 const FIELD_STARTTIME: usize = 22; // NEW: when it started, in ticks after boot
-
+const FIELD_PRIORITY: usize = 18;
+const FIELD_NICE: usize = 19;
 // Everything one scan of /proc found.
 pub struct Snapshot {
     pub processes: Vec<Process>, // sorted by PID
@@ -111,7 +112,7 @@ pub fn calculate_cpu(previous: &Snapshot, current: &mut Snapshot) {
     }
 }
 
-fn ticks_per_second() -> f64 {
+pub fn ticks_per_second() -> f64 {
     // sysconf is a C function from the system library; `unsafe` because Rust can't check C code.
     let ticks = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
     if ticks > 0 { ticks as f64 } else { 100.0 }
@@ -124,6 +125,8 @@ struct StatFields {
     ppid: i32,
     cpu_ticks: u64, // utime + stime
     start_time: u64,
+    priority: i64,
+    nice: i64,
 }
 
 
@@ -131,6 +134,7 @@ struct StatFields {
 fn read_process(pid: i32) -> Result<Process, ReadError> {
     let stat = read_file(pid, "stat")?;
     let status = read_file(pid, "status")?;
+    let cmdline = read_file(pid, "cmdline")?;
 
     let fields = parse_stat(&stat).ok_or_else(|| bad_format(pid, "stat"))?;
 
@@ -144,7 +148,7 @@ fn read_process(pid: i32) -> Result<Process, ReadError> {
     };
         // Every process has a Uid line (even zombies), so a missing one is unexpected.
     let uid = effective_uid(&status).ok_or_else(|| bad_format(pid, "status"))?;
-
+    let command = command_line(&cmdline, &fields.name);
    Ok(Process {
         pid,
         ppid: fields.ppid,
@@ -154,13 +158,16 @@ fn read_process(pid: i32) -> Result<Process, ReadError> {
         rss_kb,
         cpu_ticks: fields.cpu_ticks,   // NEW
         start_time: fields.start_time, // NEW
-        cpu_percent: 0.0,              // NEW: filled later by calculate_cpu
+        cpu_percent: 0.0,  
+        priority: fields.priority,
+        nice: fields.nice,
+        command,            // NEW: filled later by calculate_cpu
     })
 }
 // Reads one file of a process and sorts the failure into "gone" or "problem".
 fn read_file(pid: i32, file: &'static str) -> Result<String, ReadError> {
-    match fs::read_to_string(format!("/proc/{pid}/{file}")) {
-        Ok(text) => Ok(text),
+    match fs::read(format!("/proc/{pid}/{file}")) {
+        Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
         // gone before open (NotFound) or after open, before read (ESRCH)
         Err(e) if e.kind() == io::ErrorKind::NotFound || e.raw_os_error() == Some(ESRCH) => {
             Err(ReadError::Gone)
@@ -169,6 +176,16 @@ fn read_file(pid: i32, file: &'static str) -> Result<String, ReadError> {
     }
 }
 
+// cmdline holds the program and its arguments separated by invisible NUL characters ('\0').
+// Kernel threads and zombies have an empty one: show [name] instead, like ps.
+fn command_line(raw: &str, name: &str) -> String {
+    let parts: Vec<&str> = raw.split('\0').filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        format!("[{name}]")
+    } else {
+        parts.join(" ")
+    }
+}
 fn bad_format(pid: i32, file: &'static str) -> ReadError {
     ReadError::Problem(Problem::BadFormat { pid, file })
 }
@@ -185,8 +202,10 @@ fn parse_stat(text: &str) -> Option<StatFields> {
     let utime: u64 = field(&rest, FIELD_UTIME)?.parse().ok()?; // NEW
     let stime: u64 = field(&rest, FIELD_STIME)?.parse().ok()?; // NEW
     let start_time = field(&rest, FIELD_STARTTIME)?.parse().ok()?; // NEW
+    let priority = field(&rest, FIELD_PRIORITY)?.parse().ok()?;
+    let nice = field(&rest, FIELD_NICE)?.parse().ok()?;
 
-    Some(StatFields { name, state, ppid, cpu_ticks: utime + stime, start_time })
+    Some(StatFields { name, state, ppid, cpu_ticks: utime + stime, start_time, priority, nice })
 }
 
 // `rest` starts at field 3, so field N is rest[N - 3]. Fields 1–2 aren't in `rest` → None.

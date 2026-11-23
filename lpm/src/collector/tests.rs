@@ -11,6 +11,8 @@ fn name_with_brackets_and_cpu_fields_are_parsed() {
     assert_eq!(f.state, ProcState::Sleeping);
     assert_eq!(f.cpu_ticks, 10); // 7 + 3
     assert_eq!(f.start_time, 5000);
+    assert_eq!(f.priority, 20);
+    assert_eq!(f.nice, 0);
 }
 
 #[test]
@@ -34,4 +36,13 @@ fn vmrss_is_found() {
 fn vmrss_is_missing_for_a_zombie() {
     let status = "Name:\tpython3\nState:\tZ (zombie)\n";
     assert_eq!(vmrss_field(status), None);
+}
+#[test]
+fn command_line_joins_arguments() {
+    assert_eq!(command_line("sleep\0100000\0", "sleep"), "sleep 100000");
+}
+
+#[test]
+fn empty_command_line_shows_name_in_brackets() {
+    assert_eq!(command_line("", "python3"), "[python3]");
 }

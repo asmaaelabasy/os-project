@@ -64,3 +64,11 @@ When asked about a single process (-p 19926), ps still opened the /proc folder o
 
 
 "Kernel threads are owned by root, have no command line and no user memory, and ignore signals. Under WSL2 they are not visible, because the Ubuntu distribution runs in its own PID namespace; on standard Linux, ps lists them in brackets (e.g. [kworker/0:1])."
+---------------------------------------------
+
+
+1. Command lines can expose secrets. This is a real security observation. Look at the VS Code processes: their command lines contain --connection-token=1787805801-…, a session password used by VS Code. On Linux, any user can read any process's command line (/proc/<PID>/cmdline is readable by everyone by default). So ps, top, htop and your LPM all show it. That's a known Linux risk: programs shouldn't put secrets in command lines, and administrators can hide other users' processes with a special /proc option. Note it for your Security, safety and pitfalls section:
+
+"Command lines are world-readable through /proc/<PID>/cmdline. During testing, the LPM displayed a VS Code connection token passed as an argument. All process viewers share this exposure; secrets should not be passed as arguments."
+
+(You've pasted that token here. It's a local session token, and it changes when VS Code's server restarts, so the risk is low. As a general habit, though, avoid sharing outputs that contain tokens.)

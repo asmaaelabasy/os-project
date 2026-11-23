@@ -57,4 +57,7 @@ pub struct Process {
     pub cpu_ticks: u64,   // utime + stime: total CPU time so far (fields 14 + 15)
     pub start_time: u64,  // when it started, in ticks after boot (field 22)
     pub cpu_percent: f64, // calculated from two snapshots; 0 until then
+    pub priority: i64,    // stat field 18 (20 = normal)
+    pub nice: i64,        // stat field 19 (−20 … 19)
+    pub command: String,  // full command line, or [name] for kernel threads/zombies
 }
