@@ -72,3 +72,19 @@ When asked about a single process (-p 19926), ps still opened the /proc folder o
 "Command lines are world-readable through /proc/<PID>/cmdline. During testing, the LPM displayed a VS Code connection token passed as an argument. All process viewers share this exposure; secrets should not be passed as arguments."
 
 (You've pasted that token here. It's a local session token, and it changes when VS Code's server restarts, so the risk is low. As a general habit, though, avoid sharing outputs that contain tokens.)
+
+
+------------------------------------------------------------
+## UI/UX preferences — summary of findings
+- CLI: scriptable, composable with pipes, fewest steps for experts, low bandwidth;
+  requires knowing commands and syntax (beginner barrier).
+- TUI: live structured view in the terminal, ~2 KB per screen vs ~6 MB for a GUI
+  → works over SSH; keys must be discovered; modern TUIs that redraw constantly
+  are hard for screen readers; no WCAG-like standard exists for terminals.
+- GUI: lowest learning cost, best for dense visuals; poor for automation and remote
+  servers; needs a desktop.
+- Decision for LPM: TUI as the main interface + a CLI snapshot mode (--once)
+  for scripts and accessibility; TUI avoids animations, redraws only on change,
+  never uses colour alone.
+
+Cite these sources in references.bib: the Seneca OPS102 page (bandwidth figures), PhoenixNAP (CLI features), the OSnews / "text mode lie" article (TUI accessibility), and the GitHub blog (terminal accessibility standards).
