@@ -88,3 +88,18 @@ When asked about a single process (-p 19926), ps still opened the /proc folder o
   never uses colour alone.
 
 Cite these sources in references.bib: the Seneca OPS102 page (bandwidth figures), PhoenixNAP (CLI features), the OSnews / "text mode lie" article (TUI accessibility), and the GitHub blog (terminal accessibility standards).
+
+
+
+
+
+"Caching command lines reduced file reads per refresh from ~150 to ~100 and lowered LPM's CPU use from 0.8% to 0.5%."
+
+That's much stronger evidence than optimising without numbers.
+
+One honest caveat: a few programs do change their own displayed command while running (some servers do this to show their current status). With the cache, your LPM would keep showing the old text for those. That's a small, acceptable trade-off, and worth one sentence in the report.
+
+
+It's a hidden dependency. If someone killed a snapfuse process, the app it serves would suddenly lose access to its own files and likely crash. Nothing in the name tells a beginner that. It's a good candidate for your explain mode ("snapfuse serves the files of the 'bottom' app; ending it breaks that app") and for a warning before killing it.
+It's owned by root, so a normal user can't kill it anyway. Your permission check would report that in advance.
+It's an OS concept you can explain in the report: kernel filesystems vs user-space filesystems (FUSE), with real evidence from two environments.

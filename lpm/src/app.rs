@@ -8,32 +8,42 @@ use ratatui::widgets::TableState;
 use crate::collector::{self, Snapshot};
 use crate::process::Process;
 use crate::users::Users;
+use crate::system::{self, SystemInfo};
 
 pub const REFRESH_EVERY: Duration = Duration::from_secs(2);
 const PAGE: i64 = 10; // rows moved by PageUp / PageDown
 
 pub struct App {
     pub snapshot: Snapshot,       // latest reading, with CPU % filled in
+    pub system: SystemInfo,       // memory, load average, uptime (for the header)
     pub rows: Vec<usize>,         // display order: indexes into snapshot.processes, busiest first
     pub table: TableState,        // which row is highlighted
     selected: Option<(i32, u64)>, // the highlighted process, by (PID, start time)
     pub users: Users,
     pub last_refresh: Instant,
     pub running: bool,
+    pub refresh_error: Option<String>, // set when re-reading /proc fails; None when fine
 }
 
 impl App {
     /// First reading of /proc. CPU % is 0 until the first refresh (it needs two readings).
     pub fn new(users: Users) -> std::io::Result<App> {
-        let snapshot = collector::load()?;
+                // Two quick readings, so CPU % is correct on the very first screen.
+        let first = collector::load()?;
+        std::thread::sleep(Duration::from_millis(500));
+        let mut snapshot = collector::load()?;
+        collector::calculate_cpu(&first, &mut snapshot);
         let mut app = App {
             snapshot,
+            system: system::load(),
+
             rows: Vec::new(),
             table: TableState::default(),
             selected: None,
             users,
             last_refresh: Instant::now(),
             running: true,
+            refresh_error: None,
         };
         app.order_rows();
         app.move_to(0);
@@ -43,13 +53,21 @@ impl App {
     /// Reads /proc again, computes CPU % against the previous reading,
     /// and keeps the highlight on the SAME process even if it moved in the list.
     pub fn refresh(&mut self) {
-        if let Ok(mut current) = collector::load() {
-            collector::calculate_cpu(&self.snapshot, &mut current);
-            self.snapshot = current;
-            self.order_rows();
-            self.restore_selection();
+        self.system = system::load(); // NEW: memory, load average, uptime for the header
+        match collector::load() {
+            Ok(mut current) => {
+                collector::calculate_cpu(&self.snapshot, &mut current);
+                self.snapshot = current;
+                self.order_rows();
+                self.restore_selection();
+                self.refresh_error = None; // fine again
+            }
+            Err(e) => {
+                // Never silent: keep the old data on screen, and say so.
+                self.refresh_error = Some(format!(" Refresh failed ({e}): showing the previous data"));
+            }
         }
-        self.last_refresh = Instant::now();
+                self.last_refresh = Instant::now();
     }
 
     /// Reacts to one key press.

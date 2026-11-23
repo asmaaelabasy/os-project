@@ -52,25 +52,40 @@ pub fn print_table(snapshot: &Snapshot, users: &Users) {
 // Draws the whole interactive screen: header line, process table, key hints.
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let [header, body, footer] = Layout::vertical([
-        Constraint::Length(1), // header: one line
+        Constraint::Length(2), // header: two lines
         Constraint::Min(3),    // table: everything in between
-        Constraint::Length(1), // key hints: one line
+        Constraint::Length(2), // footer: status line+key hints: one line
     ])
     .areas(frame.area());
 
     let snap = &app.snapshot;
-    let summary = format!(
-        " LPM · {} processes · {} unreadable · {} vanished · refresh every {} s",
+    let sys = &app.system;
+    let running = snap
+        .processes
+        .iter()
+        .filter(|p| p.state == crate::process::ProcState::Running)
+        .count();
+    let line1 = format!(
+        " LPM · Tasks: {} total, {} running · Load: {:.2} {:.2} {:.2} · Up: {}",
         snap.processes.len(),
+        running,
+        sys.load[0],
+        sys.load[1],
+        sys.load[2],
+        uptime_text(sys.uptime_secs)
+    );
+    let line2 = format!(
+        " Mem: {} / {} used ({:.0}%) · {} unreadable · {} vanished · refresh every {} s",
+        human_kb(sys.mem_used_kb()),
+        human_kb(sys.mem_total_kb),
+        mem_percent(sys.mem_used_kb(), sys.mem_total_kb),
         snap.problems.len(),
         snap.vanished,
         REFRESH_EVERY.as_secs()
     );
-    frame.render_widget(Paragraph::new(summary), header);
-
+    frame.render_widget(Paragraph::new(format!("{line1}\n{line2}")), header);
     let ticks = collector::ticks_per_second();
-    let titles = Row::new(["PID", "USER", "PRI", "NI", "STATE", "CPU%", "RES(KB)", "TIME+", "COMMAND"])
-        .style(Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED));
+    let titles = Row::new(["PID", "USER", "PRI", "NI", "STATE", "CPU%", "MEM%", "RES(KB)", "TIME+", "COMMAND"])        .style(Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED));
 
     let rows = app.rows.iter().map(|&i| {
         let p = &app.snapshot.processes[i];
@@ -81,6 +96,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Cell::from(p.nice.to_string()),
             Cell::from(p.state.word()),
             Cell::from(format!("{:.1}", p.cpu_percent)),
+            Cell::from(format!("{:.1}", mem_percent(p.rss_kb, app.system.mem_total_kb))),
             Cell::from(p.rss_kb.to_string()),
             Cell::from(cpu_time(p.cpu_ticks, ticks)),
             Cell::from(p.command.as_str()),
@@ -94,6 +110,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Constraint::Length(3),  // NI
         Constraint::Length(9),  // STATE
         Constraint::Length(5),  // CPU%
+        Constraint::Length(5),  // MEM%
         Constraint::Length(9),  // RES(KB)
         Constraint::Length(10), // TIME+
         Constraint::Min(10),    // COMMAND: takes the remaining width, cut at the edge
@@ -105,9 +122,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .highlight_symbol("▶ ");
     frame.render_stateful_widget(table, body, &mut app.table);
 
+    // Status line: a failed refresh first, then unreadable processes, else empty.
+    let status = if let Some(error) = &app.refresh_error {
+        error.clone()
+    } else if let Some(first) = app.snapshot.problems.first() {
+        format!(" {} unreadable · first: {first}", app.snapshot.problems.len())
+    } else {
+        String::new()
+    };
     let hints = " ↑↓ move · PgUp/PgDn page · Home/End first/last · q quit";
-    frame.render_widget(Paragraph::new(hints), footer);
-}
+    frame.render_widget(Paragraph::new(format!("{status}\n{hints}")), footer);}
 // Like ps: text longer than the column is cut and ends with "+".
 fn fit(text: &str, width: usize) -> String {
     if text.chars().count() <= width {
@@ -124,6 +148,22 @@ fn cpu_time(ticks: u64, ticks_per_sec: f64) -> String {
     let hundredths = (ticks as f64 / ticks_per_sec * 100.0) as u64;
     format!("{}:{:02}.{:02}", hundredths / 6000, (hundredths / 100) % 60, hundredths % 100)
 }
+// A part of the total, as a percentage. 0 if the total is unknown.
+fn mem_percent(part_kb: u64, total_kb: u64) -> f64 {
+    if total_kb == 0 { 0.0 } else { part_kb as f64 / total_kb as f64 * 100.0 }
+}
 
+// 2_200_000 KB → "2.1 GB"; 300_000 KB → "293 MB"
+fn human_kb(kb: u64) -> String {
+    let mb = kb as f64 / 1024.0;
+    if mb >= 1024.0 { format!("{:.1} GB", mb / 1024.0) } else { format!("{mb:.0} MB") }
+}
+
+// 11523 s → "3h 12m"; 100000 s → "1d 3h 46m"
+fn uptime_text(secs: f64) -> String {
+    let total = secs as u64;
+    let (days, hours, minutes) = (total / 86_400, (total % 86_400) / 3_600, (total % 3_600) / 60);
+    if days > 0 { format!("{days}d {hours}h {minutes}m") } else { format!("{hours}h {minutes}m") }
+}
 #[cfg(test)]
 mod tests;

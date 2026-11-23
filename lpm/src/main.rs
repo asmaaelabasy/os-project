@@ -3,6 +3,8 @@ mod collector;
 mod process;
 mod ui;
 mod users;
+mod system;
+
 
 use std::time::Duration;
 

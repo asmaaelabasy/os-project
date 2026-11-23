@@ -12,3 +12,20 @@ fn long_names_are_cut_like_ps() {
     assert_eq!(fit("systemd-resolve", 9), "systemd-+");
     assert_eq!(fit("root", 9), "root");
 }
+#[test]
+fn memory_is_human_readable() {
+    assert_eq!(human_kb(2_200_000), "2.1 GB");
+    assert_eq!(human_kb(300_000), "293 MB");
+}
+
+#[test]
+fn uptime_is_human_readable() {
+    assert_eq!(uptime_text(11_523.0), "3h 12m");
+    assert_eq!(uptime_text(100_000.0), "1d 3h 46m");
+}
+
+#[test]
+fn mem_percent_handles_unknown_total() {
+    assert_eq!(mem_percent(500, 1000), 50.0);
+    assert_eq!(mem_percent(500, 0), 0.0);
+}
