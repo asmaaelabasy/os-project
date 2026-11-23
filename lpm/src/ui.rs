@@ -2,15 +2,12 @@
 use crate::collector::{self, Snapshot};
 use crate::process::Process;
 use crate::users::Users;
+use crate::app::{App, SortBy, REFRESH_EVERY};
 
 use ratatui::layout::{Constraint, Layout};
 use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Cell, Paragraph, Row, Table};
 use ratatui::Frame;
-
-use crate::app::{App, REFRESH_EVERY};
-
-
 
 const USER_WIDTH: usize = 9;
 
@@ -85,7 +82,29 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     );
     frame.render_widget(Paragraph::new(format!("{line1}\n{line2}")), header);
     let ticks = collector::ticks_per_second();
-    let titles = Row::new(["PID", "USER", "PRI", "NI", "STATE", "CPU%", "MEM%", "RES(KB)", "TIME+", "COMMAND"])        .style(Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED));
+    // Column titles; the sorted one gets ▼ (highest first) or ▲ (lowest first).
+    let columns: [(&str, Option<SortBy>); 10] = [
+        ("PID", Some(SortBy::Pid)),
+        ("USER", None),
+        ("PRI", None),
+        ("NI", None),
+        ("STATE", None),
+        ("CPU%", Some(SortBy::Cpu)),
+        ("MEM%", Some(SortBy::Mem)),
+        ("RES(KB)", None),
+        ("TIME+", Some(SortBy::Time)),
+        ("COMMAND", Some(SortBy::Name)),
+    ];
+    let arrow = if app.descending { "▼" } else { "▲" };
+    let titles = Row::new(columns.iter().map(|(label, by)| {
+        if *by == Some(app.sort_by) {
+            format!("{label}{arrow}")
+        } else {
+            label.to_string()
+        }
+    }))
+    .style(Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED));
+
 
     let rows = app.rows.iter().map(|&i| {
         let p = &app.snapshot.processes[i];
@@ -122,17 +141,27 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .highlight_symbol("▶ ");
     frame.render_stateful_widget(table, body, &mut app.table);
 
-    // Status line: a failed refresh first, then unreadable processes, else empty.
+    // Status line, in order of importance.
     let status = if let Some(error) = &app.refresh_error {
         error.clone()
+    } else if app.editing_filter {
+        format!(" Filter: {}█   (Enter keep · Esc clear)", app.filter)
+    } else if !app.filter.is_empty() {
+        format!(
+            " Filter: \"{}\" · {} of {} shown · / edit · Esc clear",
+            app.filter,
+            app.rows.len(),
+            app.snapshot.processes.len()
+        )
     } else if let Some(first) = app.snapshot.problems.first() {
-        format!(" {} unreadable · first: {first}", app.snapshot.problems.len())
+        format!(" ⚠ {} unreadable · first: {first}", app.snapshot.problems.len())
     } else {
-        String::new()
+        format!(" ✓ All {} processes read", app.snapshot.processes.len())
     };
-    let hints = " ↑↓ move · PgUp/PgDn page · Home/End first/last · q quit";
+    let hints = " ↑↓ move · / filter · s sort column · S reverse · Home/End · q quit";
     frame.render_widget(Paragraph::new(format!("{status}\n{hints}")), footer);}
-// Like ps: text longer than the column is cut and ends with "+".
+    
+    // Like ps: text longer than the column is cut and ends with "+".
 fn fit(text: &str, width: usize) -> String {
     if text.chars().count() <= width {
         text.to_string()
@@ -165,5 +194,6 @@ fn uptime_text(secs: f64) -> String {
     let (days, hours, minutes) = (total / 86_400, (total % 86_400) / 3_600, (total % 3_600) / 60);
     if days > 0 { format!("{days}d {hours}h {minutes}m") } else { format!("{hours}h {minutes}m") }
 }
+
 #[cfg(test)]
 mod tests;
