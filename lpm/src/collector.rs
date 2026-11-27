@@ -19,6 +19,7 @@ const FIELD_STIME: usize = 15; // NEW: CPU time the kernel spent for it (ticks)
 const FIELD_STARTTIME: usize = 22; // NEW: when it started, in ticks after boot
 const FIELD_PRIORITY: usize = 18;
 const FIELD_NICE: usize = 19;
+const FIELD_FLAGS: usize = 9; // kernel flags (bit PF_KTHREAD marks kernel threads)
 // Everything one scan of /proc found.
 pub struct Snapshot {
     pub processes: Vec<Process>, // sorted by PID
@@ -127,6 +128,7 @@ struct StatFields {
     start_time: u64,
     priority: i64,
     nice: i64,
+    flags: u64,
 }
 
 
@@ -204,8 +206,8 @@ fn parse_stat(text: &str) -> Option<StatFields> {
     let start_time = field(&rest, FIELD_STARTTIME)?.parse().ok()?; // NEW
     let priority = field(&rest, FIELD_PRIORITY)?.parse().ok()?;
     let nice = field(&rest, FIELD_NICE)?.parse().ok()?;
-
-    Some(StatFields { name, state, ppid, cpu_ticks: utime + stime, start_time, priority, nice })
+    let flags: u64 = field(&rest, FIELD_FLAGS)?.parse().ok()?;
+    Some(StatFields { name, state, ppid, cpu_ticks: utime + stime, start_time, priority, nice,flags })
 }
 
 // `rest` starts at field 3, so field N is rest[N - 3]. Fields 1–2 aren't in `rest` → None.
@@ -238,6 +240,20 @@ pub fn still_running(pid: i32, start_time: u64) -> bool {
         },
         Err(_) => false, // gone (or unreadable): treat as not running
     }
+}
+/// A fresh look at one process, taken right before acting on it.
+pub struct Fresh {
+    pub state: ProcState,
+    pub ppid: i32,
+    pub start_time: u64,
+    pub flags: u64,
+}
+
+/// Re-reads /proc/<pid>/stat now. None if the process is gone or unreadable.
+pub fn fresh(pid: i32) -> Option<Fresh> {
+    let text = read_file(pid, "stat").ok()?;
+    let f = parse_stat(&text)?;
+    Some(Fresh { state: f.state, ppid: f.ppid, start_time: f.start_time, flags: f.flags })
 }
 
 #[cfg(test)]

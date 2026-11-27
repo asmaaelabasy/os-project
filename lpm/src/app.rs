@@ -1,4 +1,4 @@
-// The state of the interactive screen: data, selection, sorting, filter,
+// The state of the interactive screen: data, selection, sorting, filter, tree view,
 // and which "mode" we are in (normal, typing a filter, a confirmation box...).
 use std::cmp::Ordering;
 use std::time::{Duration, Instant};
@@ -9,7 +9,9 @@ use ratatui::widgets::TableState;
 use crate::actions::{self, Signal};
 use crate::collector::{self, Snapshot};
 use crate::process::{ProcState, Process};
+use crate::safety::{self, Verdict};
 use crate::system::{self, SystemInfo};
+use crate::tree;
 use crate::users::Users;
 
 pub const REFRESH_EVERY: Duration = Duration::from_secs(2);
@@ -55,22 +57,36 @@ pub struct Target {
     pub paused: bool,
 }
 
+/// Everything the "End …?" box needs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EndBox {
+    pub target: Target,
+    pub warnings: Vec<String>,
+    pub needs_yes: bool,              // 🔒: the user must type "yes"
+    pub typed: String,                // what has been typed so far
+    pub family: Vec<(Target, usize)>, // descendants with their depth (1 = child), in tree order
+    pub show_family: bool,            // [v] shows or hides the family list
+}
+
 /// What the next key press means. Exactly one mode is active at a time.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
     Normal,
-    Filtering,                                                 // typing after `/`
-    ConfirmEnd(Target),                                        // the "End …?" box
-    Waiting { target: Target, since: Instant, forced: bool }, // signal sent, waiting for it to end
-    ConfirmForce(Target),                                      // it ignored SIGTERM: "Force it?"
-    ConfirmRenice { target: Target, new_nice: i64 },          // warning before an irreversible renice
+    Filtering,
+    ConfirmEnd(EndBox),
+    /// Signals sent; waiting for ALL of these to end (one process, or a whole family).
+    Waiting { targets: Vec<Target>, since: Instant, forced: bool },
+    /// Some ignored SIGTERM: "Force them?"
+    ConfirmForce(Vec<Target>),
+    ConfirmRenice { target: Target, new_nice: i64 },
 }
 
 pub struct App {
-    pub snapshot: Snapshot,       // latest reading, with CPU % filled in
-    pub system: SystemInfo,       // memory, load average, uptime (header)
+    pub snapshot: Snapshot,
+    pub system: SystemInfo,
     pub rows: Vec<usize>,         // display order: indexes into snapshot.processes
-    pub table: TableState,        // which row is highlighted
+    pub prefixes: Vec<String>,    // tree lines for each row ("" in list view)
+    pub table: TableState,
     selected: Option<(i32, u64)>, // the highlighted process, by (PID, start time)
     pub users: Users,
     pub last_refresh: Instant,
@@ -79,8 +95,9 @@ pub struct App {
     pub sort_by: SortBy,
     pub descending: bool,
     pub filter: String,
+    pub tree: bool, // true = tree view
     pub mode: Mode,
-    pub message: Option<String>, // result of the last action, for the status line
+    pub message: Option<String>, // result of the last action
 }
 
 impl App {
@@ -95,6 +112,7 @@ impl App {
             snapshot,
             system: system::load(),
             rows: Vec::new(),
+            prefixes: Vec::new(),
             table: TableState::default(),
             selected: None,
             users,
@@ -104,6 +122,7 @@ impl App {
             sort_by: SortBy::Cpu,
             descending: true,
             filter: String::new(),
+            tree: false,
             mode: Mode::Normal,
             message: None,
         };
@@ -132,17 +151,21 @@ impl App {
     }
 
     /// Called on every pass of the main loop. Returns true if the screen should be redrawn.
-    /// While waiting for a process to end, it checks whether it has ended or timed out.
+    /// While waiting, checks whether ALL targets have ended, or the grace time ran out.
     pub fn tick(&mut self) -> bool {
-        let Mode::Waiting { target, since, forced } = self.mode.clone() else {
+        let Mode::Waiting { targets, since, forced } = self.mode.clone() else {
             return false;
         };
-        if !collector::still_running(target.pid, target.start_time) {
+        let alive: Vec<Target> = targets
+            .iter()
+            .filter(|t| collector::still_running(t.pid, t.start_time))
+            .cloned()
+            .collect();
+        if alive.is_empty() {
             let how = if forced { "ended (forced with SIGKILL)" } else { "closed politely" };
             self.message = Some(format!(
-                " ✓ {} ({}) {how} after {:.1} s",
-                target.name,
-                target.pid,
+                " ✓ {} {how} after {:.1} s",
+                describe(&targets),
                 since.elapsed().as_secs_f64()
             ));
             self.mode = Mode::Normal;
@@ -150,12 +173,12 @@ impl App {
         } else if since.elapsed() >= GRACE {
             if forced {
                 self.message = Some(format!(
-                    " ⚠ {} ({}) is still there after SIGKILL: it may be waiting for the disk (state D)",
-                    target.name, target.pid
+                    " ⚠ {} still there after SIGKILL: probably waiting for the disk (state D)",
+                    describe(&alive)
                 ));
                 self.mode = Mode::Normal;
             } else {
-                self.mode = Mode::ConfirmForce(target);
+                self.mode = Mode::ConfirmForce(alive);
             }
         }
         true // waiting: redraw so the countdown updates
@@ -163,13 +186,12 @@ impl App {
 
     /// Reacts to one key press. The current mode decides what the key means.
     pub fn on_key(&mut self, key: KeyCode) {
-        // clone(): we look at the mode while the handlers may replace it.
         match self.mode.clone() {
             Mode::Normal => self.key_normal(key),
             Mode::Filtering => self.key_filtering(key),
-            Mode::ConfirmEnd(target) => self.key_confirm_end(key, target),
-            Mode::Waiting { target, forced, .. } => self.key_waiting(key, target, forced),
-            Mode::ConfirmForce(target) => self.key_confirm_force(key, target),
+            Mode::ConfirmEnd(b) => self.key_confirm_end(key, b),
+            Mode::Waiting { targets, forced, .. } => self.key_waiting(key, targets, forced),
+            Mode::ConfirmForce(targets) => self.key_confirm_force(key, targets),
             Mode::ConfirmRenice { target, new_nice } => {
                 self.key_confirm_renice(key, target, new_nice)
             }
@@ -194,17 +216,22 @@ impl App {
                 self.descending = !self.descending;
                 self.reorder();
             }
-            KeyCode::Char('k') => {
-                if let Some(t) = self.allowed_target("end") {
-                    self.mode = Mode::ConfirmEnd(t);
-                }
+            KeyCode::Char('t') => {
+                self.tree = !self.tree;
+                self.message = Some(if self.tree {
+                    " Tree view: each process under its parent (sorting paused) · t = back to the list".to_string()
+                } else {
+                    " List view".to_string()
+                });
+                self.reorder();
             }
+            KeyCode::Char('k') => self.start_end(),
             KeyCode::Char('p') => {
-                if let Some(t) = self.allowed_target("pause") {
+                if let Some(t) = self.allowed_target("pause or resume it") {
                     self.pause_or_resume(&t);
                 }
             }
-            KeyCode::Char('+') => self.ask_renice(1),
+            KeyCode::Char('+') | KeyCode::Char('=') => self.ask_renice(1),
             KeyCode::Char('-') => self.ask_renice(-1),
             KeyCode::Down => self.move_by(1),
             KeyCode::Up => self.move_by(-1),
@@ -218,6 +245,8 @@ impl App {
 
     fn key_filtering(&mut self, key: KeyCode) {
         match key {
+            KeyCode::Down => return self.move_by(1), // move through results while typing
+            KeyCode::Up => return self.move_by(-1),
             KeyCode::Char(c) => self.filter.push(c),
             KeyCode::Backspace => {
                 self.filter.pop();
@@ -232,49 +261,66 @@ impl App {
         self.reorder();
     }
 
-    fn key_confirm_end(&mut self, key: KeyCode, t: Target) {
+    fn key_confirm_end(&mut self, key: KeyCode, mut b: EndBox) {
+        if b.needs_yes {
+            // 🔒 case: letters go into the "type yes" field; Enter only works for exactly "yes".
+            match key {
+                KeyCode::Char(c) => b.typed.push(c),
+                KeyCode::Backspace => {
+                    b.typed.pop();
+                }
+                KeyCode::Enter if b.typed == "yes" => return self.send_term(b.target),
+                KeyCode::Esc => return self.cancel(),
+                _ => return,
+            }
+            self.mode = Mode::ConfirmEnd(b);
+            return;
+        }
+        let has_family = !b.family.is_empty();
         match key {
-            KeyCode::Enter => match actions::send_signal(t.pid, Signal::Term) {
-                Ok(()) => {
-                    self.mode = Mode::Waiting { target: t, since: Instant::now(), forced: false }
+            KeyCode::Enter => self.send_term(b.target), // ONLY the selected process
+            KeyCode::Char('v') if has_family => {
+                b.show_family = !b.show_family;
+                self.mode = Mode::ConfirmEnd(b);
+            }
+                        KeyCode::Char('t') if has_family => self.end_group(b.family, Some(b.target)),
+            KeyCode::Char('c') if has_family => self.end_group(b.family, None), // keep the parent
+            KeyCode::Char('r') if b.target.paused => {
+                // A polite SIGTERM to a paused process would wait forever: resume it first.
+                match actions::send_signal(b.target.pid, Signal::Cont) {
+                    Ok(()) => self.send_term(b.target),
+                    Err(e) => {
+                        self.message = Some(format!(" ✗ {e}"));
+                        self.mode = Mode::Normal;
+                    }
                 }
-                Err(e) => {
-                    self.message = Some(format!(" ✗ {e}"));
-                    self.mode = Mode::Normal;
-                }
-            },
+            }
             KeyCode::Char('p') => {
                 self.mode = Mode::Normal;
-                self.pause_or_resume(&t);
+                self.pause_or_resume(&b.target);
             }
+            KeyCode::Esc => self.cancel(),
+            _ => {}
+        }
+    }
+
+    fn key_waiting(&mut self, key: KeyCode, targets: Vec<Target>, forced: bool) {
+        match key {
+            KeyCode::Char('f') if !forced => self.force(targets),
             KeyCode::Esc => {
                 self.mode = Mode::Normal;
-                self.message = Some(" Cancelled: nothing was sent".to_string());
+                self.message = Some(format!(" Stopped waiting: {} may still be running", describe(&targets)));
             }
             _ => {}
         }
     }
 
-    fn key_waiting(&mut self, key: KeyCode, t: Target, forced: bool) {
+    fn key_confirm_force(&mut self, key: KeyCode, targets: Vec<Target>) {
         match key {
-            KeyCode::Char('f') if !forced => self.force(t),
+            KeyCode::Char('f') => self.force(targets),
             KeyCode::Esc => {
                 self.mode = Mode::Normal;
-                self.message = Some(format!(
-                    " Stopped waiting: {} ({}) may still be running",
-                    t.name, t.pid
-                ));
-            }
-            _ => {}
-        }
-    }
-
-    fn key_confirm_force(&mut self, key: KeyCode, t: Target) {
-        match key {
-            KeyCode::Char('f') => self.force(t),
-            KeyCode::Esc => {
-                self.mode = Mode::Normal;
-                self.message = Some(format!(" Left running: {} ({})", t.name, t.pid));
+                self.message = Some(format!(" Left running: {}", describe(&targets)));
             }
             _ => {}
         }
@@ -296,14 +342,131 @@ impl App {
 
     // ---- actions ----
 
+    // k: permission check, safety assessment, family warning, then (maybe) the box.
+    fn start_end(&mut self) {
+        let Some(t) = self.allowed_target("end it") else { return };
+        match safety::assess(&t, &self.snapshot) {
+            Verdict::Block { message, select } => {
+                self.message = Some(format!(" ✗ {message}"));
+                if let Some(pid) = select {
+                    self.select_pid(pid);
+                }
+            }
+            Verdict::Allow { mut warnings, needs_yes } => {
+                let family = self.family_of(&t);
+                if !family.is_empty() {
+                    let direct = family.iter().filter(|(_, depth)| *depth == 1).count();
+                    let deeper = family.len() - direct;
+                    let more = if deeper > 0 { format!(", plus {deeper} further down") } else { String::new() };
+                    warnings.push(format!(
+                        "⚠ It has {direct} child process{}{more}. Ending only {} will NOT end them: they keep running under PID 1.",
+                        if direct == 1 { "" } else { "es" },
+                        t.name
+                    ));
+                }
+                self.mode = Mode::ConfirmEnd(EndBox {
+                    target: t,
+                    warnings,
+                    needs_yes,
+                    typed: String::new(),
+                    family,
+                    show_family: false,
+                });
+            }
+        }
+    }
+
+    // Sends SIGTERM to ONE process, after re-checking it's still the same one.
+    fn send_term(&mut self, t: Target) {
+        if !collector::still_running(t.pid, t.start_time) {
+            self.message = Some(format!(
+                " ✗ {} ({}) changed or ended while the box was open: nothing was sent",
+                t.name, t.pid
+            ));
+            self.mode = Mode::Normal;
+            return;
+        }
+        match actions::send_signal(t.pid, Signal::Term) {
+            Ok(()) => {
+                self.mode = Mode::Waiting { targets: vec![t], since: Instant::now(), forced: false }
+            }
+            Err(e) => {
+                self.message = Some(format!(" ✗ {e}"));
+                self.mode = Mode::Normal;
+            }
+        }
+    }
+
+    // Ends the WHOLE family: deepest first, the selected process last, so none is orphaned first.
+    fn end_group(&mut self, family: Vec<(Target, usize)>, parent: Option<Target>) {
+        let me = actions::my_uid();
+        if let Some((other, _)) = family.iter().find(|(m, _)| me != 0 && m.uid != me) {
+            self.message = Some(format!(
+                " ✗ {} ({}) in this family belongs to {}: nothing was sent",
+                other.name, other.pid, other.owner
+            ));
+            self.mode = Mode::Normal;
+            return;
+        }
+        let mut members = family;
+        members.sort_by(|a, b| b.1.cmp(&a.1)); // deepest first (stable: tree order within a level)
+        let mut order: Vec<Target> = members.into_iter().map(|(m, _)| m).collect();
+        order.extend(parent); // adds the parent last, or nothing for "children only"
+
+        let mut sent = Vec::new();
+        for t in order {
+            if !collector::still_running(t.pid, t.start_time) {
+                continue; // already gone
+            }
+            if t.paused {
+                let _ = actions::send_signal(t.pid, Signal::Cont); // otherwise SIGTERM would wait
+            }
+            match actions::send_signal(t.pid, Signal::Term) {
+                Ok(()) => sent.push(t),
+                Err(e) => self.message = Some(format!(" ⚠ {} ({}): {e}", t.name, t.pid)),
+            }
+        }
+        if sent.is_empty() {
+            self.mode = Mode::Normal;
+            if self.message.is_none() {
+                self.message = Some(" Nothing to end: the whole family had already ended".to_string());
+            }
+        } else {
+            self.mode = Mode::Waiting { targets: sent, since: Instant::now(), forced: false };
+        }
+    }
+
+    // SIGKILL to every target still alive, then wait to confirm they're gone.
+    fn force(&mut self, targets: Vec<Target>) {
+        let mut sent = Vec::new();
+        for t in targets {
+            if !collector::still_running(t.pid, t.start_time) {
+                continue;
+            }
+            match actions::send_signal(t.pid, Signal::Kill) {
+                Ok(()) => sent.push(t),
+                Err(e) => self.message = Some(format!(" ✗ {} ({}): {e}", t.name, t.pid)),
+            }
+        }
+        self.mode = if sent.is_empty() {
+            Mode::Normal
+        } else {
+            Mode::Waiting { targets: sent, since: Instant::now(), forced: true }
+        };
+    }
+
+    fn cancel(&mut self) {
+        self.mode = Mode::Normal;
+        self.message = Some(" Cancelled: nothing was sent".to_string());
+    }
+
     // The selected process as a Target, but only if we're allowed to act on it.
-    // Checking the owner BEFORE sending anything gives a clear message instead of a bare error.
-    fn allowed_target(&mut self, verb: &str) -> Option<Target> {
+    fn allowed_target(&mut self, action: &str) -> Option<Target> {
         let t = self.selected_target()?;
         let me = actions::my_uid();
         if me != 0 && t.uid != me {
             self.message = Some(format!(
-                " ✗ {} ({}) belongs to {}: you can't {verb} it without sudo",
+                " ✗ {} ({}) belongs to {}: you can't {action} without sudo",
                 t.name, t.pid, t.owner
             ));
             return None;
@@ -320,25 +483,14 @@ impl App {
         self.refresh_soon();
     }
 
-    fn force(&mut self, t: Target) {
-        match actions::send_signal(t.pid, Signal::Kill) {
-            Ok(()) => self.mode = Mode::Waiting { target: t, since: Instant::now(), forced: true },
-            Err(e) => {
-                self.message = Some(format!(" ✗ {e}"));
-                self.mode = Mode::Normal;
-            }
-        }
-    }
-
     fn ask_renice(&mut self, delta: i64) {
-        let Some(t) = self.allowed_target("change the priority of") else { return };
+        let Some(t) = self.allowed_target("change its priority") else { return };
         let new_nice = (t.nice + delta).clamp(-20, 19);
         if new_nice == t.nice {
             return; // already at the limit
         }
         if delta > 0 && actions::my_uid() != 0 {
-            // Nicer is one-way for normal users: warn first.
-            self.mode = Mode::ConfirmRenice { target: t, new_nice };
+            self.mode = Mode::ConfirmRenice { target: t, new_nice }; // one-way for normal users
         } else {
             self.apply_renice(&t, new_nice);
         }
@@ -352,25 +504,22 @@ impl App {
         self.refresh_soon();
     }
 
-    // Make the next loop pass refresh immediately, so the table shows the result.
     fn refresh_soon(&mut self) {
         if let Some(earlier) = Instant::now().checked_sub(REFRESH_EVERY) {
             self.last_refresh = earlier;
         }
     }
 
-    // ---- selection, sorting, filtering ----
+    // ---- selection, family, sorting, filtering ----
 
-    /// The process under the highlight, if any.
     pub fn selected_process(&self) -> Option<&Process> {
         let row = self.table.selected()?;
         let index = *self.rows.get(row)?;
         self.snapshot.processes.get(index)
     }
 
-    fn selected_target(&self) -> Option<Target> {
-        let p = self.selected_process()?;
-        Some(Target {
+    fn target_of(&self, p: &Process) -> Target {
+        Target {
             pid: p.pid,
             start_time: p.start_time,
             name: p.name.clone(),
@@ -378,13 +527,33 @@ impl App {
             uid: p.uid,
             nice: p.nice,
             paused: p.state == ProcState::Stopped,
-        })
+        }
     }
 
-    // Filter, then sort by the chosen column. Ties are ordered by PID so rows don't jump.
+    fn selected_target(&self) -> Option<Target> {
+        self.selected_process().map(|p| self.target_of(p))
+    }
+
+    // Everything under the target (children, grandchildren...), with depths, in tree order.
+    fn family_of(&self, t: &Target) -> Vec<(Target, usize)> {
+        let procs = &self.snapshot.processes;
+        let map = tree::children_map(procs);
+        tree::descendants(procs, &map, t.pid)
+            .into_iter()
+            .map(|(i, depth)| (self.target_of(&procs[i]), depth))
+            .collect()
+    }
+
+    // List view: filter + sort. Tree view: filter (keeping ancestors) + tree order.
     fn order_rows(&mut self) {
         let procs = &self.snapshot.processes;
         let filter = self.filter.to_lowercase();
+        if self.tree {
+            let rows = tree::tree_rows(procs, &|p: &Process| matches(p, &filter));
+            self.prefixes = rows.iter().map(|(_, pre)| pre.clone()).collect();
+            self.rows = rows.into_iter().map(|(i, _)| i).collect();
+            return;
+        }
         let mut rows: Vec<usize> = (0..procs.len())
             .filter(|&i| matches(&procs[i], &filter))
             .collect();
@@ -394,9 +563,9 @@ impl App {
             order.then(procs[a].pid.cmp(&procs[b].pid))
         });
         self.rows = rows;
+        self.prefixes.clear();
     }
 
-    // After changing the filter or the sort: rebuild the order, keep the same process highlighted.
     fn reorder(&mut self) {
         self.order_rows();
         self.restore_selection();
@@ -421,7 +590,6 @@ impl App {
         self.selected = self.selected_process().map(|p| (p.pid, p.start_time));
     }
 
-    // After a refresh: find the same (PID, start time) again. If it ended, stay on the same row number.
     fn restore_selection(&mut self) {
         let found = self.selected.and_then(|(pid, start)| {
             self.rows.iter().position(|&i| {
@@ -433,6 +601,28 @@ impl App {
             Some(row) => self.table.select(Some(row)),
             None => self.move_to(self.table.selected().unwrap_or(0)),
         }
+    }
+
+    fn select_pid(&mut self, pid: i32) {
+        if let Some(row) = self.rows.iter().position(|&i| self.snapshot.processes[i].pid == pid) {
+            self.move_to(row);
+        }
+    }
+}
+
+/// "bash (812)" for one process; "bash (812) and 2 other processes" for a family
+/// (the selected process is always last in the list).
+pub fn describe(targets: &[Target]) -> String {
+    match targets {
+        [] => String::new(),
+        [only] => format!("{} ({})", only.name, only.pid),
+        [rest @ .., main] => format!(
+            "{} ({}) and {} other process{}",
+            main.name,
+            main.pid,
+            rest.len(),
+            if rest.len() == 1 { "" } else { "es" }
+        ),
     }
 }
 

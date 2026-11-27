@@ -103,3 +103,10 @@ One honest caveat: a few programs do change their own displayed command while ru
 It's a hidden dependency. If someone killed a snapfuse process, the app it serves would suddenly lose access to its own files and likely crash. Nothing in the name tells a beginner that. It's a good candidate for your explain mode ("snapfuse serves the files of the 'bottom' app; ending it breaks that app") and for a warning before killing it.
 It's owned by root, so a normal user can't kill it anyway. Your permission check would report that in advance.
 It's an OS concept you can explain in the report: kernel filesystems vs user-space filesystems (FUSE), with real evidence from two environments.
+
+------------------------------
+"When an action needs administrator rights, LPM does not run as root. It offers to perform that single action through sudo, after the usual confirmation and safety warnings, and then continues as a normal user (least privilege, similar to macOS Activity Monitor's per-action authentication)."
+
+"Conventional Linux process managers (kill, top, htop, btop, GNOME System Monitor) terminate only the selected PID and give no indication that its children will survive and be re-parented. Only systemctl stop handles a process family as a unit, and only for services. LPM keeps the conventional default (only the selected process), but warns when the process has children, explains that they will survive, lets the user inspect the family, and offers an explicit whole-family termination: deepest descendants first, polite SIGTERM followed by a single grace period, then a forced SIGKILL only for members that did not exit."
+
+"Whole-family termination signals all members in one pass (deepest first, parent last), close to the simultaneous group signalling used by systemd and process groups. A supervisor that respawns children within that short window could still start new ones; signalling via the process group or cgroup would remove that window."

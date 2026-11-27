@@ -2,7 +2,7 @@
 use crate::collector::{self, Snapshot};
 use crate::process::Process;
 use crate::users::Users;
-use crate::app::{App, SortBy, REFRESH_EVERY,Mode,GRACE};
+use crate::app::{App, SortBy, REFRESH_EVERY,Mode,GRACE,describe};
 
 use ratatui::layout::{Constraint, Layout,};
 use ratatui::layout::Rect;
@@ -12,6 +12,7 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table,Block, Borders, Clear, Wrap};
 use ratatui::Frame;
 
 const USER_WIDTH: usize = 9;
+const FAMILY_SHOWN: usize = 12; // longest family list inside the End box
 
 // Prints one scan as a table, busiest first, followed by a summary.
 pub fn print_table(snapshot: &Snapshot, users: &Users) {
@@ -99,17 +100,19 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     ];
     let arrow = if app.descending { "▼" } else { "▲" };
     let titles = Row::new(columns.iter().map(|(label, by)| {
-        if *by == Some(app.sort_by) {
+        if *label == "COMMAND" && app.tree {
+            "COMMAND (tree)".to_string()
+        } else if !app.tree && *by == Some(app.sort_by) {
             format!("{label}{arrow}")
         } else {
             label.to_string()
         }
-    }))
-    .style(Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED));
+    }))    .style(Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED));
 
 
-    let rows = app.rows.iter().map(|&i| {
+    let rows = app.rows.iter().enumerate().map(|(n, &i)| {
         let p = &app.snapshot.processes[i];
+        let prefix = app.prefixes.get(n).map(String::as_str).unwrap_or("");
         Row::new(vec![
             Cell::from(p.pid.to_string()),
             Cell::from(fit(&app.users.name(p.uid), USER_WIDTH)),
@@ -120,7 +123,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Cell::from(format!("{:.1}", mem_percent(p.rss_kb, app.system.mem_total_kb))),
             Cell::from(p.rss_kb.to_string()),
             Cell::from(cpu_time(p.cpu_ticks, ticks)),
-            Cell::from(p.command.as_str()),
+            Cell::from(format!("{prefix}{}", p.command)),
         ])
     });
 
@@ -147,17 +150,14 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // Status line, in order of importance.
     let status = if let Some(error) = &app.refresh_error {
         error.clone()
-    } else if let Mode::Waiting { target, since, forced } = &app.mode {
+    } else if let Mode::Waiting { targets, since, forced } = &app.mode {
         if *forced {
-            format!(" Forcing {} ({})…", target.name, target.pid)
+            format!(" Forcing {}…", describe(targets))
         } else {
             let left = GRACE.saturating_sub(since.elapsed()).as_secs() + 1;
-            format!(
-                " Asking {} ({}) to close… {left} s   (f force now · Esc stop waiting)",
-                target.name, target.pid
-            )
+            format!(" Asking {} to close… {left} s   (f force now · Esc stop waiting)", describe(targets))
         }
-    } else if app.mode == Mode::Filtering {
+        } else if app.mode == Mode::Filtering {
         format!(" Filter: {}█   (Enter keep · Esc clear)", app.filter)
     } else if let Some(msg) = &app.message {
         msg.clone()
@@ -173,8 +173,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         format!(" ✓ All {} processes read", app.snapshot.processes.len())
     };
-    let hints = " ↑↓ move · k end · p pause/resume · +/- priority · / filter · s/S sort · q quit";
-    frame.render_widget(Paragraph::new(format!("{status}\n{hints}")), footer);
+    let hints = " ↑↓ move · k end · p pause · =/- priority · t tree · / filter · s/S sort · q quit";
+        frame.render_widget(Paragraph::new(format!("{status}\n{hints}")), footer);
 
     // A confirmation box, drawn on top of everything when a mode needs one.
     if let Some((title, lines)) = popup_text(app) {
@@ -183,25 +183,49 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 } 
 
 // The title and text of the confirmation box for the current mode (None = no box).
+// The title and text of the confirmation box for the current mode (None = no box).
 fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
     match &app.mode {
-        Mode::ConfirmEnd(t) => {
+        Mode::ConfirmEnd(b) => {
+            let t = &b.target;
             let mut lines = vec![
                 "It will be asked to close politely (SIGTERM).".to_string(),
                 format!("If it hasn't closed after {} s, you'll be offered to force it.", GRACE.as_secs()),
             ];
-            if t.paused {
-                lines.push("Note: it is paused, so a polite request waits until it resumes.".to_string());
+            lines.extend(b.warnings.iter().cloned());
+            if b.show_family {
+                lines.push(format!("Family of {} ({}):", t.name, t.pid));
+                for (m, depth) in b.family.iter().take(FAMILY_SHOWN) {
+                    lines.push(format!("  {}└─ {} ({})", "   ".repeat(depth - 1), m.name, m.pid));
+                }
+                if b.family.len() > FAMILY_SHOWN {
+                    lines.push(format!("  … and {} more", b.family.len() - FAMILY_SHOWN));
+                }
             }
             lines.push(String::new());
-            lines.push("[Enter] End   [p] Pause instead   [Esc] Cancel".to_string());
+            if b.needs_yes {
+                lines.push(format!("Type yes to continue: {}█", b.typed));
+                lines.push("[Enter] End (after typing yes)   [Esc] Cancel".to_string());
+            } else {
+                let mut keys = if b.family.is_empty() {
+                    "[Enter] End".to_string()
+                } else {
+                    let view = if b.show_family { "Hide" } else { "View" };
+                    format!("[Enter] End only {}   [v] {view} family   [t] End whole family", t.name)
+                };
+                if t.paused {
+                    keys.push_str("   [r] Resume, then end");
+                }
+                keys.push_str("   [p] Pause instead   [Esc] Cancel");
+                lines.push(keys);
+            }
             Some((format!(" End {} (PID {}, owner {})? ", t.name, t.pid, t.owner), lines))
         }
-        Mode::ConfirmForce(t) => Some((
-            format!(" {} (PID {}) didn't close ", t.name, t.pid),
+        Mode::ConfirmForce(targets) => Some((
+            format!(" {} didn't close ", describe(targets)),
             vec![
                 format!("It ignored the polite request for {} s.", GRACE.as_secs()),
-                "Forcing it (SIGKILL) ends it at once: it cannot save anything.".to_string(),
+                "Forcing (SIGKILL) ends it at once: it cannot save anything.".to_string(),
                 String::new(),
                 "[f] Force   [Esc] Leave it running".to_string(),
             ],
@@ -210,6 +234,7 @@ fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
             format!(" Lower the priority of {} (PID {})? ", t.name, t.pid),
             vec![
                 format!("Nice {} → {new_nice}: it will get less CPU time when the CPU is busy.", t.nice),
+                "(nice 19 = lowest priority, −20 = highest)".to_string(),
                 "Without sudo you can't undo this: normal users can only make processes nicer."
                     .to_string(),
                 String::new(),
@@ -219,13 +244,13 @@ fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
         _ => None,
     }
 }
-
 // Draws a bordered box in the middle of the screen, clearing what's underneath.
 fn draw_popup(frame: &mut Frame, title: &str, lines: &[String]) {
     let area = frame.area();
     let width = 76.min(area.width.saturating_sub(4));
-    let height = (lines.len() as u16 + 4).min(area.height);
-    let popup = Rect {
+    let inner = width.saturating_sub(2).max(1) as usize; // text width inside the border
+    let rows: usize = lines.iter().map(|l| l.chars().count().max(1).div_ceil(inner)).sum();
+    let height = (rows as u16 + 2).min(area.height);    let popup = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
         y: area.y + area.height.saturating_sub(height) / 2,
         width,

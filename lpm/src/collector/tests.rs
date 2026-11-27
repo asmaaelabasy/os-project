@@ -13,6 +13,7 @@ fn name_with_brackets_and_cpu_fields_are_parsed() {
     assert_eq!(f.start_time, 5000);
     assert_eq!(f.priority, 20);
     assert_eq!(f.nice, 0);
+    assert_eq!(f.flags, 4194560); // field 9 of the sample line
 }
 
 #[test]
