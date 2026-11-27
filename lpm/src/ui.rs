@@ -2,11 +2,13 @@
 use crate::collector::{self, Snapshot};
 use crate::process::Process;
 use crate::users::Users;
-use crate::app::{App, SortBy, REFRESH_EVERY};
+use crate::app::{App, SortBy, REFRESH_EVERY,Mode,GRACE};
 
-use ratatui::layout::{Constraint, Layout};
+use ratatui::layout::{Constraint, Layout,};
+use ratatui::layout::Rect;
+
 use ratatui::style::{Modifier, Style};
-use ratatui::widgets::{Cell, Paragraph, Row, Table};
+use ratatui::widgets::{Cell, Paragraph, Row, Table,Block, Borders, Clear, Wrap};
 use ratatui::Frame;
 
 const USER_WIDTH: usize = 9;
@@ -142,10 +144,23 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     frame.render_stateful_widget(table, body, &mut app.table);
 
     // Status line, in order of importance.
+    // Status line, in order of importance.
     let status = if let Some(error) = &app.refresh_error {
         error.clone()
-    } else if app.editing_filter {
+    } else if let Mode::Waiting { target, since, forced } = &app.mode {
+        if *forced {
+            format!(" Forcing {} ({})…", target.name, target.pid)
+        } else {
+            let left = GRACE.saturating_sub(since.elapsed()).as_secs() + 1;
+            format!(
+                " Asking {} ({}) to close… {left} s   (f force now · Esc stop waiting)",
+                target.name, target.pid
+            )
+        }
+    } else if app.mode == Mode::Filtering {
         format!(" Filter: {}█   (Enter keep · Esc clear)", app.filter)
+    } else if let Some(msg) = &app.message {
+        msg.clone()
     } else if !app.filter.is_empty() {
         format!(
             " Filter: \"{}\" · {} of {} shown · / edit · Esc clear",
@@ -158,10 +173,72 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         format!(" ✓ All {} processes read", app.snapshot.processes.len())
     };
-    let hints = " ↑↓ move · / filter · s sort column · S reverse · Home/End · q quit";
-    frame.render_widget(Paragraph::new(format!("{status}\n{hints}")), footer);}
-    
-    // Like ps: text longer than the column is cut and ends with "+".
+    let hints = " ↑↓ move · k end · p pause/resume · +/- priority · / filter · s/S sort · q quit";
+    frame.render_widget(Paragraph::new(format!("{status}\n{hints}")), footer);
+
+    // A confirmation box, drawn on top of everything when a mode needs one.
+    if let Some((title, lines)) = popup_text(app) {
+        draw_popup(frame, &title, &lines);
+    }
+} 
+
+// The title and text of the confirmation box for the current mode (None = no box).
+fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
+    match &app.mode {
+        Mode::ConfirmEnd(t) => {
+            let mut lines = vec![
+                "It will be asked to close politely (SIGTERM).".to_string(),
+                format!("If it hasn't closed after {} s, you'll be offered to force it.", GRACE.as_secs()),
+            ];
+            if t.paused {
+                lines.push("Note: it is paused, so a polite request waits until it resumes.".to_string());
+            }
+            lines.push(String::new());
+            lines.push("[Enter] End   [p] Pause instead   [Esc] Cancel".to_string());
+            Some((format!(" End {} (PID {}, owner {})? ", t.name, t.pid, t.owner), lines))
+        }
+        Mode::ConfirmForce(t) => Some((
+            format!(" {} (PID {}) didn't close ", t.name, t.pid),
+            vec![
+                format!("It ignored the polite request for {} s.", GRACE.as_secs()),
+                "Forcing it (SIGKILL) ends it at once: it cannot save anything.".to_string(),
+                String::new(),
+                "[f] Force   [Esc] Leave it running".to_string(),
+            ],
+        )),
+        Mode::ConfirmRenice { target: t, new_nice } => Some((
+            format!(" Lower the priority of {} (PID {})? ", t.name, t.pid),
+            vec![
+                format!("Nice {} → {new_nice}: it will get less CPU time when the CPU is busy.", t.nice),
+                "Without sudo you can't undo this: normal users can only make processes nicer."
+                    .to_string(),
+                String::new(),
+                "[Enter] Apply   [Esc] Cancel".to_string(),
+            ],
+        )),
+        _ => None,
+    }
+}
+
+// Draws a bordered box in the middle of the screen, clearing what's underneath.
+fn draw_popup(frame: &mut Frame, title: &str, lines: &[String]) {
+    let area = frame.area();
+    let width = 76.min(area.width.saturating_sub(4));
+    let height = (lines.len() as u16 + 4).min(area.height);
+    let popup = Rect {
+        x: area.x + area.width.saturating_sub(width) / 2,
+        y: area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    };
+    let text = Paragraph::new(lines.join("\n"))
+        .wrap(Wrap { trim: false })
+        .block(Block::default().borders(Borders::ALL).title(title.to_string()));
+    frame.render_widget(Clear, popup); // erase the table under the box
+    frame.render_widget(text, popup);
+}
+
+// Like ps: text longer than the column is cut and ends with "+".
 fn fit(text: &str, width: usize) -> String {
     if text.chars().count() <= width {
         text.to_string()

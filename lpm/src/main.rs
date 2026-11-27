@@ -4,6 +4,7 @@ mod process;
 mod ui;
 mod users;
 mod system;
+mod actions;
 
 
 use std::time::Duration;
@@ -44,6 +45,10 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App) -> std::io::
                 _ => {}
             }
         }
+        if app.tick() {
+            needs_redraw = true;                          // countdown, or a process just ended
+        }
+
         if app.last_refresh.elapsed() >= app::REFRESH_EVERY {
             app.refresh();                                // 4. new data every 2 s
             needs_redraw = true;

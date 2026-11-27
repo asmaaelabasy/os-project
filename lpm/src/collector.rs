@@ -228,5 +228,17 @@ fn vmrss_field(status: &str) -> Option<&str> {
     None
 }
 
+/// Is this exact process (PID + start time) still alive?
+/// A zombie counts as ended: it has finished, only its parent's bookkeeping remains.
+pub fn still_running(pid: i32, start_time: u64) -> bool {
+    match read_file(pid, "stat") {
+        Ok(text) => match parse_stat(&text) {
+            Some(f) => f.start_time == start_time && f.state != ProcState::Zombie,
+            None => false,
+        },
+        Err(_) => false, // gone (or unreadable): treat as not running
+    }
+}
+
 #[cfg(test)]
 mod tests;
