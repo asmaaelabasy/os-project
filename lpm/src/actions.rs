@@ -60,7 +60,7 @@ pub fn my_uid() -> u32 {
 fn explain_error(error: io::Error, what: &str) -> String {
     match error.raw_os_error() {
         Some(libc::EPERM) => {
-            format!("Permission denied: {what} is only allowed on your own processes (or with sudo)")
+            format!("Permission denied: {what} is only allowed on your own processes (or as administrator)")
         }
         Some(libc::EACCES) => {
             "Permission denied: only root can raise a process's priority (lower its nice value)"

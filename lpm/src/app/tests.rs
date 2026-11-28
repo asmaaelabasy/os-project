@@ -51,3 +51,25 @@ fn sort_cycle_returns_to_cpu() {
     }
     assert_eq!(by, SortBy::Cpu);
 }
+#[test]
+fn refusal_says_restart_as_administrator() {
+    let t = Target {
+        pid: 207,
+        start_time: 1,
+        name: "cron".into(),
+        owner: "root".into(),
+        uid: 0,
+        nice: 0,
+        paused: false,
+    };
+    assert_eq!(needs_admin(&t), " ✗ cron (207) needs administrator rights: restart LPM as administrator");
+}
+
+#[test]
+fn protected_family_names_every_member() {
+    let names = vec!["sshd".to_string(), "bash".to_string()];
+    assert_eq!(
+        protected_family(&names),
+        " ✗ This family contains protected processes (sshd, bash): end them one by one"
+    );
+}

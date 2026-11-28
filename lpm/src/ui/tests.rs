@@ -29,3 +29,14 @@ fn mem_percent_handles_unknown_total() {
     assert_eq!(mem_percent(500, 1000), 50.0);
     assert_eq!(mem_percent(500, 0), 0.0);
 }
+#[test]
+fn password_shows_only_dots() {
+    assert_eq!(password_dots(0), "");
+    assert_eq!(password_dots(4), "••••");
+}
+
+#[test]
+fn wrong_password_counts_tries() {
+    assert_eq!(tries_left_text(2), "✗ Wrong password (2 tries left)");
+    assert_eq!(tries_left_text(1), "✗ Wrong password (1 try left)");
+}

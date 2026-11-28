@@ -1,0 +1,80 @@
+// Unit tests for consequences.rs, using made-up /proc text.
+use super::*;
+
+#[test]
+fn fdinfo_flags_show_write_access() {
+    let write_only = "pos:\t0\nflags:\t0100001\nmnt_id:\t29\n";
+    let read_only = "pos:\t0\nflags:\t0100000\nmnt_id:\t29\n";
+    let read_write = "pos:\t0\nflags:\t02\n";
+    assert!(is_writable(parse_flags(write_only).unwrap()));
+    assert!(!is_writable(parse_flags(read_only).unwrap()));
+    assert!(is_writable(parse_flags(read_write).unwrap()));
+}
+
+#[test]
+fn only_real_files_count_as_written() {
+    let files = vec![
+        OpenFile { target: "/home/u/notes.txt".into(), writable: true },
+        OpenFile { target: "/home/u/notes.txt".into(), writable: true }, // same file twice
+        OpenFile { target: "/dev/pts/2".into(), writable: true },        // the terminal
+        OpenFile { target: "pipe:[555]".into(), writable: true },
+        OpenFile { target: "/etc/hosts".into(), writable: false },       // read-only
+    ];
+    assert_eq!(written_paths(&files), vec!["/home/u/notes.txt".to_string()]);
+}
+
+#[test]
+fn socket_inode_is_extracted() {
+    assert_eq!(socket_inode("socket:[123456]"), Some(123456));
+    assert_eq!(socket_inode("/home/u/x"), None);
+}
+
+#[test]
+fn listening_ports_are_matched_by_inode() {
+    let tcp = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+               0: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 123456 1 0 100 0 0 10 0\n\
+               1: 0100007F:0277 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 999999 1 0 100 0 0 10 0\n\
+               2: 0100007F:9C40 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 123457 1 0 100 0 0 10 0\n";
+    let mine: HashSet<u64> = [123456, 123457].into_iter().collect();
+    // 123456 listens on 0x1F90 = 8080 → ours. 999999 listens but isn't ours. 123457 is ours but not LISTEN (01).
+    assert_eq!(parse_listening(tcp, &mine), vec![8080]);
+}
+
+#[test]
+fn services_are_found_in_cgroup() {
+    assert_eq!(
+        service_of("0::/system.slice/cron.service\n"),
+        Some(("cron.service".to_string(), false))
+    );
+    assert_eq!(
+        service_of("0::/user.slice/user-1000.slice/user@1000.service/app.slice/lpm-demo.service\n"),
+        Some(("lpm-demo.service".to_string(), true))
+    );
+    assert_eq!(service_of("0::/user.slice/user-1000.slice/user@1000.service/init.scope\n"), None);
+    assert_eq!(service_of("0::/non-systemd\n"), None);
+}
+
+#[test]
+fn service_warning_points_to_keys_not_commands() {
+    let w = service_warning("lpm-demo.service", Some("always"), true);
+    assert!(w.contains("restarts automatically"));
+    assert!(w.contains("Press s"));
+    assert!(!w.contains("systemctl")); // never asks the user to type a command
+
+    let w = service_warning("cron.service", Some("no"), false);
+    assert!(w.contains("needs administrator rights"));
+    assert!(!w.contains("Press s"));
+}
+
+#[test]
+fn long_paths_are_shortened() {
+    let long = "/home/osasmaa/.vscode-server/data/logs/20261127T123954/remoteTelemetry.log";
+    assert_eq!(short_path(long), "…/20261127T123954/remoteTelemetry.log");
+    assert_eq!(short_path("/home/u/notes.txt"), "/home/u/notes.txt");
+}
+#[test]
+fn user_services_under_root_name_the_owner() {
+    assert!(manager_args(false, true, "osasmaa").is_empty());   // system service
+    assert_eq!(manager_args(true, false, "osasmaa"), vec!["--user"]); // normal user: own manager
+    assert_eq!(manager_args(true, true, "alice"), vec!["--user", "--machine=alice@"]);
+}

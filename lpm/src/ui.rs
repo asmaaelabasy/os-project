@@ -65,8 +65,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .iter()
         .filter(|p| p.state == crate::process::ProcState::Running)
         .count();
+    // Rights are fixed for the whole session; as root, say so on every screen.
+    let root = if crate::actions::my_uid() == 0 { " ⚠ ROOT" } else { "" };
     let line1 = format!(
-        " LPM · Tasks: {} total, {} running · Load: {:.2} {:.2} {:.2} · Up: {}",
+        " LPM{root} · Tasks: {} total, {} running · Load: {:.2} {:.2} {:.2} · Up: {}",
         snap.processes.len(),
         running,
         sys.load[0],
@@ -204,8 +206,14 @@ fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
             }
             lines.push(String::new());
             if b.needs_yes {
-                lines.push(format!("Type yes to continue: {}█", b.typed));
-                lines.push("[Enter] End (after typing yes)   [Esc] Cancel".to_string());
+                let can_stop = b.service.as_ref().is_some_and(|s| s.can_stop);
+                let ask = if can_stop {
+                    "Type yes to end this process, or stop to stop the whole service"
+                } else {
+                    "Type yes to continue"
+                };
+                lines.push(format!("{ask}: {}█", b.typed));
+                lines.push("[Enter] Confirm   [Esc] Cancel".to_string());
             } else {
                 let mut keys = if b.family.is_empty() {
                     "[Enter] End".to_string()
@@ -213,6 +221,12 @@ fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
                     let view = if b.show_family { "Hide" } else { "View" };
                     format!("[Enter] End only {}   [v] {view} family   [t] End whole family", t.name)
                 };
+                if !b.family.is_empty() {
+                    keys.push_str("   [c] End children only");
+                }
+                if b.service.as_ref().is_some_and(|s| s.can_stop) {
+                    keys.push_str("   [s] Stop the whole service");
+                }
                 if t.paused {
                     keys.push_str("   [r] Resume, then end");
                 }
@@ -235,7 +249,7 @@ fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
             vec![
                 format!("Nice {} → {new_nice}: it will get less CPU time when the CPU is busy.", t.nice),
                 "(nice 19 = lowest priority, −20 = highest)".to_string(),
-                "Without sudo you can't undo this: normal users can only make processes nicer."
+                "As a normal user you can't undo this: normal users can only make processes nicer."
                     .to_string(),
                 String::new(),
                 "[Enter] Apply   [Esc] Cancel".to_string(),
@@ -244,6 +258,45 @@ fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
         _ => None,
     }
 }
+// The start screen: how LPM runs is chosen once, before the process table appears.
+pub fn draw_start(frame: &mut Frame) {
+    let lines = [
+        "How should LPM run? This stays fixed until you restart LPM.".to_string(),
+        String::new(),
+        "[a] As administrator: any process can be ended, paused or re-prioritised.".to_string(),
+        "    Asks for your password once.".to_string(),
+        "[u] As a normal user: only your own processes.".to_string(),
+        String::new(),
+        "[q] Quit".to_string(),
+    ];
+    draw_popup(frame, " Start LPM ", &lines);
+}
+
+// The administrator password box. Shows one dot per typed character, never the text.
+pub fn draw_password(frame: &mut Frame, typed: usize, note: Option<&str>) {
+    let mut lines = vec![
+        "LPM needs your password to run as administrator.".to_string(),
+        String::new(),
+        format!("Password: {}█", password_dots(typed)),
+    ];
+    if let Some(note) = note {
+        lines.push(String::new());
+        lines.push(note.to_string());
+    }
+    lines.push(String::new());
+    lines.push("[Enter] Continue   [Esc] Run as a normal user".to_string());
+    draw_popup(frame, " Administrator password ", &lines);
+}
+
+fn password_dots(typed: usize) -> String {
+    "•".repeat(typed)
+}
+
+/// The note after a wrong password.
+pub fn tries_left_text(left: u32) -> String {
+    format!("✗ Wrong password ({left} {} left)", if left == 1 { "try" } else { "tries" })
+}
+
 // Draws a bordered box in the middle of the screen, clearing what's underneath.
 fn draw_popup(frame: &mut Frame, title: &str, lines: &[String]) {
     let area = frame.area();

@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=LPM (Administrator)
+Comment=Linux process manager as administrator (asks for your password)
+Exec=/usr/local/bin/lpm --admin
+Terminal=true
+Categories=System;Monitor;

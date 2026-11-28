@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=LPM
+Comment=Linux process manager (your own processes)
+Exec=/usr/local/bin/lpm --user
+Terminal=true
+Categories=System;Monitor;

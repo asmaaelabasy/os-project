@@ -1,5 +1,5 @@
 // The state of the interactive screen: data, selection, sorting, filter, tree view,
-// and which "mode" we are in (normal, typing a filter, a confirmation box...).
+// and which "mode" we are in. Rights are decided at launch: LPM runs either as root or not.
 use std::cmp::Ordering;
 use std::time::{Duration, Instant};
 
@@ -8,6 +8,7 @@ use ratatui::widgets::TableState;
 
 use crate::actions::{self, Signal};
 use crate::collector::{self, Snapshot};
+use crate::consequences::{self, Service};
 use crate::process::{ProcState, Process};
 use crate::safety::{self, Verdict};
 use crate::system::{self, SystemInfo};
@@ -62,10 +63,11 @@ pub struct Target {
 pub struct EndBox {
     pub target: Target,
     pub warnings: Vec<String>,
-    pub needs_yes: bool,              // 🔒: the user must type "yes"
+    pub needs_yes: bool,              // 🔒: the user must type a word
     pub typed: String,                // what has been typed so far
     pub family: Vec<(Target, usize)>, // descendants with their depth (1 = child), in tree order
     pub show_family: bool,            // [v] shows or hides the family list
+    pub service: Option<Service>,     // Some + can_stop → [s] / "stop"
 }
 
 /// What the next key press means. Exactly one mode is active at a time.
@@ -95,9 +97,9 @@ pub struct App {
     pub sort_by: SortBy,
     pub descending: bool,
     pub filter: String,
-    pub tree: bool, // true = tree view
+    pub tree: bool,
     pub mode: Mode,
-    pub message: Option<String>, // result of the last action
+    pub message: Option<String>,
 }
 
 impl App {
@@ -151,7 +153,6 @@ impl App {
     }
 
     /// Called on every pass of the main loop. Returns true if the screen should be redrawn.
-    /// While waiting, checks whether ALL targets have ended, or the grace time ran out.
     pub fn tick(&mut self) -> bool {
         let Mode::Waiting { targets, since, forced } = self.mode.clone() else {
             return false;
@@ -181,7 +182,7 @@ impl App {
                 self.mode = Mode::ConfirmForce(alive);
             }
         }
-        true // waiting: redraw so the countdown updates
+        true
     }
 
     /// Reacts to one key press. The current mode decides what the key means.
@@ -227,8 +228,10 @@ impl App {
             }
             KeyCode::Char('k') => self.start_end(),
             KeyCode::Char('p') => {
-                if let Some(t) = self.allowed_target("pause or resume it") {
-                    self.pause_or_resume(&t);
+                if let Some(t) = self.selected_target() {
+                    if self.may_act_on(&t) {
+                        self.pause_or_resume(&t);
+                    }
                 }
             }
             KeyCode::Char('+') | KeyCode::Char('=') => self.ask_renice(1),
@@ -245,13 +248,13 @@ impl App {
 
     fn key_filtering(&mut self, key: KeyCode) {
         match key {
-            KeyCode::Down => return self.move_by(1), // move through results while typing
+            KeyCode::Down => return self.move_by(1),
             KeyCode::Up => return self.move_by(-1),
             KeyCode::Char(c) => self.filter.push(c),
             KeyCode::Backspace => {
                 self.filter.pop();
             }
-            KeyCode::Enter => self.mode = Mode::Normal, // keep the filter
+            KeyCode::Enter => self.mode = Mode::Normal,
             KeyCode::Esc => {
                 self.filter.clear();
                 self.mode = Mode::Normal;
@@ -263,13 +266,19 @@ impl App {
 
     fn key_confirm_end(&mut self, key: KeyCode, mut b: EndBox) {
         if b.needs_yes {
-            // 🔒 case: letters go into the "type yes" field; Enter only works for exactly "yes".
+            // 🔒: type a word, then Enter. "yes" = end this process; "stop" = stop its whole service.
             match key {
                 KeyCode::Char(c) => b.typed.push(c),
                 KeyCode::Backspace => {
                     b.typed.pop();
                 }
                 KeyCode::Enter if b.typed == "yes" => return self.send_term(b.target),
+                KeyCode::Enter if b.typed == "stop" => {
+                    if let Some(s) = b.service.filter(|s| s.can_stop) {
+                        self.stop_service(s);
+                    }
+                    return;
+                }
                 KeyCode::Esc => return self.cancel(),
                 _ => return,
             }
@@ -283,8 +292,13 @@ impl App {
                 b.show_family = !b.show_family;
                 self.mode = Mode::ConfirmEnd(b);
             }
-                        KeyCode::Char('t') if has_family => self.end_group(b.family, Some(b.target)),
-            KeyCode::Char('c') if has_family => self.end_group(b.family, None), // keep the parent
+            KeyCode::Char('t') if has_family => self.end_group(b.family, Some(b.target)),
+            KeyCode::Char('c') if has_family => self.end_group(b.family, None),
+            KeyCode::Char('s') => {
+                if let Some(s) = b.service.filter(|s| s.can_stop) {
+                    self.stop_service(s);
+                }
+            }
             KeyCode::Char('r') if b.target.paused => {
                 // A polite SIGTERM to a paused process would wait forever: resume it first.
                 match actions::send_signal(b.target.pid, Signal::Cont) {
@@ -342,9 +356,23 @@ impl App {
 
     // ---- actions ----
 
-    // k: permission check, safety assessment, family warning, then (maybe) the box.
+    // Is LPM allowed to act on t? Root may act on any process; others only on their own.
+    // If not, the status line says so (no switching mid-session: restart LPM as administrator).
+    fn may_act_on(&mut self, t: &Target) -> bool {
+        let me = actions::my_uid();
+        if me == 0 || t.uid == me {
+            return true;
+        }
+        self.message = Some(needs_admin(t));
+        false
+    }
+
+    // k: permission, then safety (B1), consequences (B3) and family (B2), then the End box.
     fn start_end(&mut self) {
-        let Some(t) = self.allowed_target("end it") else { return };
+        let Some(t) = self.selected_target() else { return };
+        if !self.may_act_on(&t) {
+            return;
+        }
         match safety::assess(&t, &self.snapshot) {
             Verdict::Block { message, select } => {
                 self.message = Some(format!(" ✗ {message}"));
@@ -353,13 +381,16 @@ impl App {
                 }
             }
             Verdict::Allow { mut warnings, needs_yes } => {
+                let found = consequences::assess(t.pid, &t.owner);
+                warnings.extend(found.warnings);
                 let family = self.family_of(&t);
                 if !family.is_empty() {
                     let direct = family.iter().filter(|(_, depth)| *depth == 1).count();
                     let deeper = family.len() - direct;
                     let more = if deeper > 0 { format!(", plus {deeper} further down") } else { String::new() };
                     warnings.push(format!(
-                        "⚠ It has {direct} child process{}{more}. Ending only {} will NOT end them: they keep running under PID 1.",
+                        "⚠ It has {direct} child process{}{more}. Ending only {} will NOT end them: \
+                         they keep running, adopted by PID 1 or a 'subreaper' (e.g. systemd --user).",
                         if direct == 1 { "" } else { "es" },
                         t.name
                     ));
@@ -371,6 +402,7 @@ impl App {
                     typed: String::new(),
                     family,
                     show_family: false,
+                    service: found.service,
                 });
             }
         }
@@ -397,18 +429,31 @@ impl App {
         }
     }
 
-    // Ends the WHOLE family: deepest first, the selected process last, so none is orphaned first.
+    // Ends a family: deepest members first, then (if given) the selected parent last.
+    // parent = None → "children only": the selected process keeps running.
     fn end_group(&mut self, family: Vec<(Target, usize)>, parent: Option<Target>) {
         let me = actions::my_uid();
         if let Some((other, _)) = family.iter().find(|(m, _)| me != 0 && m.uid != me) {
-            self.message = Some(format!(
-                " ✗ {} ({}) in this family belongs to {}: nothing was sent",
-                other.name, other.pid, other.owner
-            ));
+            self.message = Some(needs_admin(other)); // nothing was sent to anyone
             self.mode = Mode::Normal;
             return;
         }
-        let mut members = family;
+        // Safety for EVERY member, before anything is sent: a protected member (needs "yes")
+        // refuses the whole family; a blocked member (gone, zombie…) is just skipped.
+        let mut members = Vec::new();
+        let mut protected = Vec::new();
+        for (m, depth) in family {
+            match safety::assess(&m, &self.snapshot) {
+                Verdict::Block { .. } => {}
+                Verdict::Allow { needs_yes: true, .. } => protected.push(m.name),
+                Verdict::Allow { needs_yes: false, .. } => members.push((m, depth)),
+            }
+        }
+        if !protected.is_empty() {
+            self.message = Some(protected_family(&protected));
+            self.mode = Mode::Normal;
+            return;
+        }
         members.sort_by(|a, b| b.1.cmp(&a.1)); // deepest first (stable: tree order within a level)
         let mut order: Vec<Target> = members.into_iter().map(|(m, _)| m).collect();
         order.extend(parent); // adds the parent last, or nothing for "children only"
@@ -416,10 +461,10 @@ impl App {
         let mut sent = Vec::new();
         for t in order {
             if !collector::still_running(t.pid, t.start_time) {
-                continue; // already gone
+                continue;
             }
             if t.paused {
-                let _ = actions::send_signal(t.pid, Signal::Cont); // otherwise SIGTERM would wait
+                let _ = actions::send_signal(t.pid, Signal::Cont);
             }
             match actions::send_signal(t.pid, Signal::Term) {
                 Ok(()) => sent.push(t),
@@ -429,20 +474,21 @@ impl App {
         if sent.is_empty() {
             self.mode = Mode::Normal;
             if self.message.is_none() {
-                self.message = Some(" Nothing to end: the whole family had already ended".to_string());
+                self.message = Some(" Nothing to end: they had already ended".to_string());
             }
         } else {
             self.mode = Mode::Waiting { targets: sent, since: Instant::now(), forced: false };
         }
     }
 
-    // SIGKILL to every target still alive, then wait to confirm they're gone.
+    // SIGKILL to every target still alive (they all got SIGTERM from us, so we have the rights).
     fn force(&mut self, targets: Vec<Target>) {
+        let alive: Vec<Target> = targets
+            .into_iter()
+            .filter(|t| collector::still_running(t.pid, t.start_time))
+            .collect();
         let mut sent = Vec::new();
-        for t in targets {
-            if !collector::still_running(t.pid, t.start_time) {
-                continue;
-            }
+        for t in alive {
             match actions::send_signal(t.pid, Signal::Kill) {
                 Ok(()) => sent.push(t),
                 Err(e) => self.message = Some(format!(" ✗ {} ({}): {e}", t.name, t.pid)),
@@ -460,18 +506,14 @@ impl App {
         self.message = Some(" Cancelled: nothing was sent".to_string());
     }
 
-    // The selected process as a Target, but only if we're allowed to act on it.
-    fn allowed_target(&mut self, action: &str) -> Option<Target> {
-        let t = self.selected_target()?;
-        let me = actions::my_uid();
-        if me != 0 && t.uid != me {
-            self.message = Some(format!(
-                " ✗ {} ({}) belongs to {}: you can't {action} without sudo",
-                t.name, t.pid, t.owner
-            ));
-            return None;
-        }
-        Some(t)
+    // Asks systemd to stop the whole service: the proper way, with no automatic restart.
+    fn stop_service(&mut self, service: Service) {
+        self.mode = Mode::Normal;
+        self.message = Some(match consequences::stop_service(&service) {
+            Ok(()) => format!(" ✓ Asked systemd to stop {}: it won't restart", service.unit),
+            Err(e) => format!(" ✗ Could not stop {}: {e}", service.unit),
+        });
+        self.refresh_soon();
     }
 
     fn pause_or_resume(&mut self, t: &Target) {
@@ -484,12 +526,21 @@ impl App {
     }
 
     fn ask_renice(&mut self, delta: i64) {
-        let Some(t) = self.allowed_target("change its priority") else { return };
+        let Some(t) = self.selected_target() else { return };
         let new_nice = (t.nice + delta).clamp(-20, 19);
         if new_nice == t.nice {
             return; // already at the limit
         }
-        if delta > 0 && actions::my_uid() != 0 {
+        if !self.may_act_on(&t) {
+            return;
+        }
+        let root = actions::my_uid() == 0;
+        if delta < 0 && !root {
+            // Giving MORE priority (lower nice) is root-only, even on your own processes.
+            self.message = Some(needs_admin(&t));
+            return;
+        }
+        if delta > 0 && !root {
             self.mode = Mode::ConfirmRenice { target: t, new_nice }; // one-way for normal users
         } else {
             self.apply_renice(&t, new_nice);
@@ -534,7 +585,6 @@ impl App {
         self.selected_process().map(|p| self.target_of(p))
     }
 
-    // Everything under the target (children, grandchildren...), with depths, in tree order.
     fn family_of(&self, t: &Target) -> Vec<(Target, usize)> {
         let procs = &self.snapshot.processes;
         let map = tree::children_map(procs);
@@ -544,7 +594,6 @@ impl App {
             .collect()
     }
 
-    // List view: filter + sort. Tree view: filter (keeping ancestors) + tree order.
     fn order_rows(&mut self) {
         let procs = &self.snapshot.processes;
         let filter = self.filter.to_lowercase();
@@ -610,6 +659,19 @@ impl App {
     }
 }
 
+/// The one refusal sentence for anything that needs root.
+pub fn needs_admin(t: &Target) -> String {
+    format!(" ✗ {} ({}) needs administrator rights: restart LPM as administrator", t.name, t.pid)
+}
+
+/// The refusal when a family has members that need "yes" (nothing is sent).
+fn protected_family(names: &[String]) -> String {
+    format!(
+        " ✗ This family contains protected processes ({}): end them one by one",
+        names.join(", ")
+    )
+}
+
 /// "bash (812)" for one process; "bash (812) and 2 other processes" for a family
 /// (the selected process is always last in the list).
 pub fn describe(targets: &[Target]) -> String {
@@ -626,7 +688,6 @@ pub fn describe(targets: &[Target]) -> String {
     }
 }
 
-// Does this process match the filter (already lower-case)? An empty filter matches everything.
 fn matches(p: &Process, filter: &str) -> bool {
     filter.is_empty()
         || p.name.to_lowercase().contains(filter)
@@ -634,7 +695,6 @@ fn matches(p: &Process, filter: &str) -> bool {
         || p.pid.to_string() == filter
 }
 
-// The natural (ascending) order for one column. The caller reverses it for ▼.
 fn compare(a: &Process, b: &Process, by: SortBy) -> Ordering {
     match by {
         SortBy::Cpu => a.cpu_percent.total_cmp(&b.cpu_percent),
