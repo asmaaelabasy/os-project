@@ -12,7 +12,13 @@ use ratatui::Frame;
 use ratatui::style::Color;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap};
+use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap,BarChart, Sparkline, Tabs};
+
+
+use std::collections::VecDeque;
+
+use crate::alerts::Level;
+use crate::app::View;
 
 const USER_WIDTH: usize = 9;
 const FAMILY_SHOWN: usize = 12; // longest family list inside the End box
@@ -52,16 +58,20 @@ pub fn print_table(snapshot: &Snapshot, users: &Users) {
     }
 }
 
-// Draws the whole interactive screen: header line, process table, key hints.
-
+// Draws the whole interactive screen: System Info panel, process table, status line and keys.
+// Draws the whole interactive screen: System Info, tab bar, the current view, status line and keys.
 pub fn draw(frame: &mut Frame, app: &mut App) {
-    // 1. The System Info panel. Its height depends on the width (the CPU line may wrap).
-    let info = system_lines(app, frame.area().width.saturating_sub(2));
-    let header_height = info.len() as u16 + 2; // + top and bottom border
+    // 1. The System Info panel: meters on the left, summary on the right.
+    let inner_width = frame.area().width.saturating_sub(2);
+    let left_width = inner_width * 62 / 100;
+    let meters = meter_lines(app, left_width);
+    let summary = summary_lines(app);
+    let header_height = meters.len().max(summary.len()) as u16 + 2;
 
-    let [header, body, footer] = Layout::vertical([
-        Constraint::Length(header_height), // the panel
-        Constraint::Min(3),                // the process table
+    let [header, tabs_area, body, footer] = Layout::vertical([
+        Constraint::Length(header_height), // System Info
+        Constraint::Length(1),             // the tab bar
+        Constraint::Min(3),                // the current view
         Constraint::Length(2),             // status line + key hints
     ])
     .areas(frame.area());
@@ -71,92 +81,39 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     } else {
         " System Info "
     };
-    let panel = Paragraph::new(info).block(Block::default().borders(Borders::ALL).title(title));
-    frame.render_widget(panel, header);
+    let block = Block::default().borders(Borders::ALL).title(title);
+    let inner = block.inner(header);
+    frame.render_widget(block, header);
+    let [left, right] =
+        Layout::horizontal([Constraint::Length(left_width), Constraint::Min(20)]).areas(inner);
+    frame.render_widget(Paragraph::new(meters), left);
+    frame.render_widget(Paragraph::new(summary), right);
 
-    // 2. The process table.
-    let ticks = collector::ticks_per_second();
-    // Column titles; the sorted one gets ▼ (highest first) or ▲ (lowest first).
-    let columns: [(&str, Option<SortBy>); 10] = [
-        ("PID", Some(SortBy::Pid)),
-        ("USER", None),
-        ("PRI", None),
-        ("NI", None),
-        ("STATE", None),
-        ("CPU%", Some(SortBy::Cpu)),
-        ("MEM%", Some(SortBy::Mem)),
-        ("RES(KB)", None),
-        ("TIME+", Some(SortBy::Time)),
-        ("COMMAND", Some(SortBy::Name)),
-    ];
-    let arrow = if app.descending { "▼" } else { "▲" };
-    let titles = Row::new(columns.iter().map(|(label, by)| {
-        if *label == "COMMAND" && app.tree {
-            "COMMAND (tree)".to_string()
-        } else if !app.tree && *by == Some(app.sort_by) {
-            format!("{label}{arrow}")
-        } else {
-            label.to_string()
-        }
-    }))
-    .style(Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED));
+    // 2. The tab bar.
+    let tabs = Tabs::new(tab_titles(app))
+        .select(app.view.index())
+        .highlight_style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+        .divider("│")
+        .padding(" ", " ");
+    frame.render_widget(tabs, tabs_area);
 
-    let rows = app.rows.iter().enumerate().map(|(n, &i)| {
-        let p = &app.snapshot.processes[i];
-        let prefix = app.prefixes.get(n).map(String::as_str).unwrap_or("");
-        Row::new(vec![
-            Cell::from(p.pid.to_string()),
-            Cell::from(fit(&app.users.name(p.uid), USER_WIDTH)),
-            Cell::from(p.priority.to_string()),
-            Cell::from(p.nice.to_string()),
-            Cell::from(p.state.word()),
-            Cell::from(format!("{:.1}", p.cpu_percent)),
-            Cell::from(format!(
-                "{:.1}",
-                mem_percent(p.rss_kb, app.system.mem_total_kb)
-            )),
-            Cell::from(p.rss_kb.to_string()),
-            Cell::from(cpu_time(p.cpu_ticks, ticks)),
-            Cell::from(format!("{prefix}{}", p.command)),
-        ])
-    });
+    // 3. The current view.
+    match app.view {
+        View::Processes => draw_processes(frame, app, body),
+        View::Groups => draw_groups(frame, app, body),
+        View::Performance => draw_performance(frame, app, body),
+        View::Alerts => draw_alerts(frame, app, body),
+    }
 
-    let widths = [
-        Constraint::Length(7),  // PID
-        Constraint::Length(9),  // USER
-        Constraint::Length(3),  // PRI
-        Constraint::Length(3),  // NI
-        Constraint::Length(9),  // STATE
-        Constraint::Length(5),  // CPU%
-        Constraint::Length(5),  // MEM%
-        Constraint::Length(9),  // RES(KB)
-        Constraint::Length(10), // TIME+
-        Constraint::Min(10),    // COMMAND: takes the remaining width, cut at the edge
-    ];
-
-    let table = Table::new(rows, widths)
-        .header(titles)
-        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED))
-        .highlight_symbol("▶ ");
-    frame.render_stateful_widget(table, body, &mut app.table);
-
-    // 3. The status line, in order of importance, and the key hints.
+    // 4. The status line, in order of importance, and the key hints for this view.
     let status = if let Some(error) = &app.refresh_error {
         error.clone()
-    } else if let Mode::Waiting {
-        targets,
-        since,
-        forced,
-    } = &app.mode
-    {
+    } else if let Mode::Waiting { targets, since, forced } = &app.mode {
         if *forced {
             format!(" Forcing {}…", describe(targets))
         } else {
             let left = GRACE.saturating_sub(since.elapsed()).as_secs() + 1;
-            format!(
-                " Asking {} to close… {left} s   (f force now · Esc stop waiting)",
-                describe(targets)
-            )
+            format!(" Asking {} to close… {left} s   (f force now · Esc stop waiting)", describe(targets))
         }
     } else if app.mode == Mode::Filtering {
         format!(" Filter: {}█   (Enter keep · Esc clear)", app.filter)
@@ -170,23 +127,25 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             app.snapshot.processes.len()
         )
     } else if let Some(first) = app.snapshot.problems.first() {
-        format!(
-            " ⚠ {} unreadable · first: {first}",
-            app.snapshot.problems.len()
-        )
+        format!(" ⚠ {} unreadable · first: {first}", app.snapshot.problems.len())
     } else {
         format!(" ✓ All {} processes read", app.snapshot.processes.len())
     };
-    let hints = " ↑↓ move · k end · p pause · =/- priority · t tree · / filter · s/S sort · q quit";
+    let hints = match app.view {
+        View::Processes => {
+            " ↑↓ move · k end · p pause · =/- priority · t tree · / filter · s/S sort · Tab/1-4 views · q quit"
+        }
+        View::Groups => " ↑↓ move · Enter show its processes · Tab/1-4 views · q quit",
+        View::Performance => " Tab/1-4 views · q quit",
+        View::Alerts => " ↑↓ move · Enter show the process · Tab/1-4 views · q quit",
+    };
     frame.render_widget(Paragraph::new(format!("{status}\n{hints}")), footer);
 
-    // 4. A confirmation box, drawn on top of everything when a mode needs one.
+    // 5. A confirmation box, drawn on top of everything when a mode needs one.
     if let Some((title, lines)) = popup_text(app) {
         draw_popup(frame, &title, &lines);
     }
 }
-
-// The title and text of the confirmation box for the current mode (None = no box).
 // The title and text of the confirmation box for the current mode (None = no box).
 fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
     match &app.mode {
@@ -280,6 +239,7 @@ fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
         _ => None,
     }
 }
+
 // The start screen: how LPM runs is chosen once, before the process table appears.
 pub fn draw_start(frame: &mut Frame) {
     let lines = [
@@ -323,22 +283,35 @@ pub fn tries_left_text(left: u32) -> String {
 }
 
 // Draws a bordered box in the middle of the screen, clearing what's underneath.
+// If it doesn't fit, lines are dropped from the TOP first; the last two lines
+// (the keys, or the "type yes" field + keys) are always kept visible.
 fn draw_popup(frame: &mut Frame, title: &str, lines: &[String]) {
     let area = frame.area();
     let width = 76.min(area.width.saturating_sub(4));
     let inner = width.saturating_sub(2).max(1) as usize; // text width inside the border
-    let rows: usize = lines
-        .iter()
-        .map(|l| l.chars().count().max(1).div_ceil(inner))
-        .sum();
-    let height = (rows as u16 + 2).min(area.height);
+    let rows_of = |l: &String| l.chars().count().max(1).div_ceil(inner);
+    let total = |ls: &[String]| ls.iter().map(|l| rows_of(l)).sum::<usize>();
+    let max_rows = area.height.saturating_sub(2) as usize; // rows available inside the border
+
+    let mut body: Vec<String> = lines.to_vec();
+    if total(&body) > max_rows && body.len() > 2 {
+        let tail = body.split_off(body.len() - 2); // the last two lines: always kept
+        let marker = "… (some lines hidden: enlarge the terminal to see them all)".to_string();
+        while !body.is_empty() && total(&body) + total(&tail) + rows_of(&marker) > max_rows {
+            body.remove(0); // drop the general explanation first, then the oldest warnings
+        }
+        body.insert(0, marker);
+        body.extend(tail);
+    }
+
+    let height = (total(&body) as u16 + 2).min(area.height);
     let popup = Rect {
         x: area.x + area.width.saturating_sub(width) / 2,
         y: area.y + area.height.saturating_sub(height) / 2,
         width,
         height,
     };
-    let text = Paragraph::new(lines.join("\n"))
+    let text = Paragraph::new(body.join("\n"))
         .wrap(Wrap { trim: false })
         .block(
             Block::default()
@@ -370,6 +343,7 @@ fn cpu_time(ticks: u64, ticks_per_sec: f64) -> String {
         hundredths % 100
     )
 }
+
 // A part of the total, as a percentage. 0 if the total is unknown.
 fn mem_percent(part_kb: u64, total_kb: u64) -> f64 {
     if total_kb == 0 {
@@ -403,6 +377,7 @@ fn uptime_text(secs: f64) -> String {
         format!("{hours}h {minutes}m")
     }
 }
+
 // Colours are skipped when NO_COLOR is set (https://no-color.org).
 fn tint(color: Color) -> Style {
     if std::env::var_os("NO_COLOR").is_some() {
@@ -420,27 +395,100 @@ fn gb(kb: u64) -> f64 {
     kb as f64 / 1024.0 / 1024.0
 }
 
-// A count in colour, but plain (and never red) when it's 0.
-fn count(n: usize, color: Color) -> Span<'static> {
-    let style = if n > 0 { tint(color) } else { Style::new() };
-    Span::styled(n.to_string(), style)
+// "1 running": the number AND its word, always in the state's colour.
+// Above 0 also bold, so real counts stand out a little more.
+fn count_word(n: usize, word: &str, color: Color) -> Span<'static> {
+    let style = if n > 0 {
+        tint(color).add_modifier(Modifier::BOLD)
+    } else {
+        tint(color)
+    };
+    Span::styled(format!("{n} {word}"), style)
+}
+// ---- System Info meters ----
+
+const BAR: usize = 20; // width of the CPU / Mem / Swap bars
+const MINI: usize = 6; // width of each core's bar
+const CELL: usize = 18; // width of one core in the grid
+
+/// "██████░░░░░░": a percentage drawn with `width` characters.
+fn bar(percent: f64, width: usize) -> String {
+    let filled = ((percent.clamp(0.0, 100.0) / 100.0) * width as f64).round() as usize;
+    format!("{}{}", "█".repeat(filled), "░".repeat(width - filled))
 }
 
-// CPU % colour: calm, then yellow above 50 %, red above 80 %.
-fn cpu_color(percent: f64) -> Color {
+/// Green → yellow above 50 % → red above 80 %.
+fn level_color(percent: f64) -> Color {
     if percent > 80.0 {
         Color::Red
     } else if percent > 50.0 {
         Color::Yellow
     } else {
-        Color::Cyan
+        Color::Green
     }
 }
 
-/// The lines of the System Info panel, for a given panel width.
-fn system_lines(app: &App, width: u16) -> Vec<Line<'static>> {
+/// One meter line: label, coloured bar, percentage, detail.
+fn meter(name: &str, percent: f64, detail: String) -> Line<'static> {
+    Line::from(vec![
+        label(&format!("{name:<4} ")),
+        Span::styled(bar(percent, BAR), tint(level_color(percent))),
+        Span::raw(format!(" {percent:>5.1}%  {detail}")),
+    ])
+}
+
+/// Left column: overall CPU, memory and swap bars, then the per-core grid.
+fn meter_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     let sys = &app.system;
-    let procs = &app.snapshot.processes;
+    let cores = app.cpu_percent.len();
+    let cpu_avg = if cores == 0 {
+        0.0
+    } else {
+        app.cpu_percent.iter().sum::<f64>() / cores as f64
+    };
+
+    let mut lines = vec![
+        meter("CPU", cpu_avg, format!("average of {cores} cores")),
+        meter(
+            "Mem",
+            mem_percent(sys.mem_used_kb(), sys.mem_total_kb),
+            format!(
+                "{:.2} / {:.2} GB",
+                gb(sys.mem_used_kb()),
+                gb(sys.mem_total_kb)
+            ),
+        ),
+        meter(
+            "Swap",
+            mem_percent(sys.swap_used_kb(), sys.swap_total_kb),
+            format!(
+                "{:.2} / {:.2} GB",
+                gb(sys.swap_used_kb()),
+                gb(sys.swap_total_kb)
+            ),
+        ),
+    ];
+
+    // The per-core grid: as many cores per row as the width allows.
+    let per_row = (width as usize / CELL).max(1);
+    for (row, chunk) in app.cpu_percent.chunks(per_row).enumerate() {
+        let mut spans = Vec::new();
+        for (i, pct) in chunk.iter().enumerate() {
+            let core = row * per_row + i + 1;
+            spans.push(Span::raw(format!("{core:>3} ")));
+            spans.push(Span::styled(bar(*pct, MINI), tint(level_color(*pct))));
+            spans.push(Span::raw(format!(" {pct:>5.1}% ")));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines
+}
+
+/// Right column: tasks by state, load, uptime, and how the last reading went.
+fn summary_lines(app: &App) -> Vec<Line<'static>> {
+    let sys = &app.system;
+    let snap = &app.snapshot;
+    let procs = &snap.processes;
     let in_state = |f: fn(ProcState) -> bool| procs.iter().filter(|p| f(p.state)).count();
     let running = in_state(|s| s == ProcState::Running);
     let sleeping = in_state(|s| {
@@ -451,66 +499,402 @@ fn system_lines(app: &App, width: u16) -> Vec<Line<'static>> {
     });
     let stopped = in_state(|s| matches!(s, ProcState::Stopped | ProcState::TracingStop));
     let zombie = in_state(|s| s == ProcState::Zombie);
+    let pad = || Span::raw("       ");
 
-    let mut lines = vec![
+    vec![
         Line::from(vec![
-            label("Memory: "),
+            label("Tasks  "),
+            Span::raw(format!("{} total", procs.len())),
+        ]),
+        Line::from(vec![
+            pad(),
+            count_word(running, "running", Color::Green),
+            Span::raw(" · "),
+            count_word(sleeping, "sleeping", Color::LightBlue),
+        ]),
+        Line::from(vec![
+            pad(),
+            count_word(stopped, "stopped", Color::Yellow),
+            Span::raw(" · "),
+            count_word(zombie, "zombie", Color::Red),
+        ]),
+        Line::from(vec![
+            label("Load   "),
             Span::raw(format!(
-                "{:>6.2}/{:>6.2} GB",
-                gb(sys.mem_used_kb()),
-                gb(sys.mem_total_kb)
+                "{:.2} {:.2} {:.2} (1/5/15m)",
+                sys.load[0], sys.load[1], sys.load[2]
             )),
         ]),
         Line::from(vec![
-            label("Swap:   "),
+            label("Uptime "),
+            Span::raw(uptime_text(sys.uptime_secs)),
+        ]),
+        Line::from(vec![
+            label("Read   "),
             Span::raw(format!(
-                "{:>6.2}/{:>6.2} GB",
-                gb(sys.swap_used_kb()),
-                gb(sys.swap_total_kb)
+                "{} unreadable · {} vanished",
+                snap.problems.len(),
+                snap.vanished
             )),
         ]),
         Line::from(vec![
-            label("Tasks:  "),
-            Span::raw(format!("{} total, ", procs.len())),
-            count(running, Color::Green),
-            Span::raw(" running, "),
-            count(sleeping, Color::Yellow),
-            Span::raw(" sleeping, "),
-            count(stopped, Color::Red),
-            Span::raw(" stopped, "),
-            count(zombie, Color::Red),
-            Span::raw(" zombie"),
+            pad(),
+            Span::raw(format!("every {} s", REFRESH_EVERY.as_secs())),
         ]),
+    ]
+}
+// ---- Tabs and views ----
+
+/// Tab titles: a number to press, a live count, and the alert badge.
+fn tab_titles(app: &App) -> Vec<Line<'static>> {
+    let badge = if app.alerts.is_empty() {
+        Span::styled(" ✓", tint(Color::Green))
+    } else {
+        let critical = app.alerts.iter().any(|a| a.level == Level::Critical);
+        let color = if critical { Color::Red } else { Color::Yellow };
+        Span::styled(format!(" ⚠ {}", app.alerts.len()), tint(color).add_modifier(Modifier::BOLD))
+    };
+    vec![
+        Line::from(vec![Span::raw("1 Processes "), Span::styled(app.rows.len().to_string(), tint(Color::Cyan))]),
+        Line::from(vec![Span::raw("2 Groups "), Span::styled(app.groups().len().to_string(), tint(Color::Cyan))]),
+        Line::from("3 Performance"),
+        Line::from(vec![Span::raw("4 Alerts"), badge]),
+    ]
+}
+
+/// Tab 1: the process table, framed, with a live title and state / heat colours.
+fn draw_processes(frame: &mut Frame, app: &mut App, area: Rect) {
+    let ticks = collector::ticks_per_second();
+    // Column titles; the sorted one gets ▼ (highest first) or ▲ (lowest first).
+    let columns: [(&str, Option<SortBy>); 10] = [
+        ("PID", Some(SortBy::Pid)),
+        ("USER", None),
+        ("PRI", None),
+        ("NI", None),
+        ("STATE", None),
+        ("CPU%", Some(SortBy::Cpu)),
+        ("MEM%", Some(SortBy::Mem)),
+        ("RES(KB)", None),
+        ("TIME+", Some(SortBy::Time)),
+        ("COMMAND", Some(SortBy::Name)),
+    ];
+    let arrow = if app.descending { "▼" } else { "▲" };
+    let titles = Row::new(columns.iter().map(|(name, by)| {
+        if *name == "COMMAND" && app.tree {
+            "COMMAND (tree)".to_string()
+        } else if !app.tree && *by == Some(app.sort_by) {
+            format!("{name}{arrow}")
+        } else {
+            name.to_string()
+        }
+    }))
+    .style(Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED));
+
+    let rows = app.rows.iter().enumerate().map(|(n, &i)| {
+        let p = &app.snapshot.processes[i];
+        let prefix = app.prefixes.get(n).map(String::as_str).unwrap_or("");
+        let mem = mem_percent(p.rss_kb, app.system.mem_total_kb);
+        Row::new(vec![
+            Cell::from(p.pid.to_string()),
+            Cell::from(fit(&app.users.name(p.uid), USER_WIDTH)),
+            Cell::from(p.priority.to_string()),
+            Cell::from(p.nice.to_string()),
+            Cell::from(p.state.word()).style(state_style(p.state)),
+            Cell::from(format!("{:.1}", p.cpu_percent)).style(heat(p.cpu_percent)),
+            Cell::from(format!("{mem:.1}")).style(heat(mem)),
+            Cell::from(p.rss_kb.to_string()),
+            Cell::from(cpu_time(p.cpu_ticks, ticks)),
+            Cell::from(format!("{prefix}{}", p.command)),
+        ])
+    });
+
+    let widths = [
+        Constraint::Length(7),  // PID
+        Constraint::Length(9),  // USER
+        Constraint::Length(3),  // PRI
+        Constraint::Length(3),  // NI
+        Constraint::Length(9),  // STATE
+        Constraint::Length(5),  // CPU%
+        Constraint::Length(5),  // MEM%
+        Constraint::Length(9),  // RES(KB)
+        Constraint::Length(10), // TIME+
+        Constraint::Min(10),    // COMMAND
     ];
 
-    // CPU per core, wrapped to the panel width (about 11 characters per core).
-    let per_line = ((width as usize).saturating_sub(10) / 11).max(1);
-    for (row, chunk) in app.cpu_percent.chunks(per_line).enumerate() {
-        let mut spans = vec![if row == 0 {
-            label("CPU:   ")
-        } else {
-            Span::raw("       ")
-        }];
-        for (i, pct) in chunk.iter().enumerate() {
-            let core = row * per_line + i + 1;
-            spans.push(Span::raw(format!(" {core} ")));
-            spans.push(Span::styled(format!("{pct:.1}%"), tint(cpu_color(*pct))));
-        }
-        lines.push(Line::from(spans));
-    }
+    let view = if app.tree {
+        "tree view".to_string()
+    } else {
+        format!("sorted by {} {arrow}", sort_label(app.sort_by))
+    };
+    let filter = if app.filter.is_empty() { String::new() } else { format!(" · filter \"{}\"", app.filter) };
+    let table_title = format!(" Processes · {} shown · {view}{filter} ", app.rows.len());
 
-    let snap = &app.snapshot;
-    lines.push(Line::from(format!(
-        "Load {:.2} {:.2} {:.2} · Up {} · {} unreadable · {} vanished · every {} s",
-        sys.load[0],
-        sys.load[1],
-        sys.load[2],
-        uptime_text(sys.uptime_secs),
-        snap.problems.len(),
-        snap.vanished,
-        REFRESH_EVERY.as_secs()
-    )));
-    lines
+    let table = Table::new(rows, widths)
+        .header(titles)
+        .block(Block::default().borders(Borders::ALL).title(table_title))
+        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+        .highlight_symbol("▶ ");
+    frame.render_stateful_widget(table, area, &mut app.table);
+}
+
+/// Tab 2: one row per program.
+fn draw_groups(frame: &mut Frame, app: &mut App, area: Rect) {
+    let groups = app.groups();
+    let total_kb = app.system.mem_total_kb;
+    let header = Row::new(["PROGRAM", "PROCESSES", "CPU%", "MEMORY", "SHARE OF RAM"])
+        .style(Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED));
+    let rows: Vec<Row> = groups
+        .iter()
+        .map(|g| {
+            let mem = mem_percent(g.rss_kb, total_kb);
+            Row::new(vec![
+                Cell::from(g.name.clone()),
+                Cell::from(g.count.to_string()),
+                Cell::from(format!("{:.1}", g.cpu)).style(heat(g.cpu)),
+                Cell::from(human_kb(g.rss_kb)),
+                Cell::from(Line::from(vec![
+                    Span::styled(bar(mem, 20), tint(level_color(mem))),
+                    Span::raw(format!(" {mem:.1}%")),
+                ])),
+            ])
+        })
+        .collect();
+    let widths = [
+        Constraint::Min(16),
+        Constraint::Length(10),
+        Constraint::Length(7),
+        Constraint::Length(9),
+        Constraint::Length(28),
+    ];
+    let title = format!(
+        " Groups · {} programs · {} processes · busiest first ",
+        groups.len(),
+        app.snapshot.processes.len()
+    );
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(Block::default().borders(Borders::ALL).title(title))
+        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+        .highlight_symbol("▶ ");
+    frame.render_stateful_widget(table, area, &mut app.group_table);
+}
+
+/// Tab 3: history graphs, like a desktop task manager's Performance page.
+fn draw_performance(frame: &mut Frame, app: &App, area: Rect) {
+    let [cpu_area, cores_area, mem_area, net_area] = Layout::vertical([
+        Constraint::Length(7),
+        Constraint::Length(8),
+        Constraint::Length(9),
+        Constraint::Min(5),
+    ])
+    .areas(area);
+    let sys = &app.system;
+    let window = short_secs(app.cpu_history.len() as u64 * REFRESH_EVERY.as_secs());
+
+    // CPU: history of the average over all cores.
+    let cores = app.cpu_percent.len().max(1) as f64;
+    let cpu_now = app.cpu_percent.iter().sum::<f64>() / cores;
+    let cpu_data = last(&app.cpu_history, cpu_area.width.saturating_sub(2));
+    frame.render_widget(
+        Sparkline::default()
+            .block(Block::default().borders(Borders::ALL).title(format!(
+                " CPU {cpu_now:.1}% · last {window} · 100% = every core busy "
+            )))
+            .data(&cpu_data)
+            .max(100)
+            .style(tint(level_color(cpu_now))),
+        cpu_area,
+    );
+
+    // Each core as a bar; pressure (how long programs waited) in the title.
+    let labels: Vec<String> = (1..=app.cpu_percent.len()).map(|c| c.to_string()).collect();
+    let bars: Vec<(&str, u64)> = labels
+        .iter()
+        .zip(&app.cpu_percent)
+        .map(|(l, p)| (l.as_str(), p.round() as u64))
+        .collect();
+    let pressure = match (sys.pressure_cpu, sys.pressure_memory) {
+        (Some(c), Some(m)) => format!(" · waited for CPU {c:.1}% · for memory {m:.1}% (last 10 s)"),
+        _ => String::new(),
+    };
+    frame.render_widget(
+        BarChart::default()
+            .block(Block::default().borders(Borders::ALL).title(format!(" Each core (%){pressure} ")))
+            .data(bars.as_slice())
+            .bar_width(3)
+            .bar_gap(1)
+            .max(100)
+            .bar_style(tint(Color::Cyan)),
+        cores_area,
+    );
+
+    // Memory: history graph + composition (in use / cache / free).
+    let [mem_graph, mem_split] =
+        Layout::vertical([Constraint::Min(3), Constraint::Length(4)]).areas(mem_area);
+    let total = sys.mem_total_kb.max(1);
+    let used = sys.mem_used_kb();
+    let mem_now = mem_percent(used, total);
+    let mem_data = last(&app.mem_history, mem_graph.width.saturating_sub(2));
+    frame.render_widget(
+        Sparkline::default()
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(format!(" Memory {mem_now:.0}% in use · last {window} ")),
+            )
+            .data(&mem_data)
+            .max(100)
+            .style(tint(level_color(mem_now))),
+        mem_graph,
+    );
+    let width = mem_split.width.saturating_sub(2) as usize;
+    let cached = sys.mem_cached_kb.min(total.saturating_sub(used));
+    let used_w = (used as f64 / total as f64 * width as f64).round() as usize;
+    let cached_w = (cached as f64 / total as f64 * width as f64).round() as usize;
+    let free_w = width.saturating_sub(used_w + cached_w);
+    let composition = Line::from(vec![
+        Span::styled("█".repeat(used_w), tint(Color::Yellow)),
+        Span::styled("▓".repeat(cached_w), tint(Color::Cyan)),
+        Span::raw("░".repeat(free_w)),
+    ]);
+    let legend = Line::from(format!(
+        "█ in use {}  ▓ cache {} (given back when needed)  ░ free {}  · swap {} / {}",
+        human_kb(used),
+        human_kb(cached),
+        human_kb(total.saturating_sub(used + cached)),
+        human_kb(sys.swap_used_kb()),
+        human_kb(sys.swap_total_kb)
+    ));
+    frame.render_widget(
+        Paragraph::new(vec![composition, legend])
+            .block(Block::default().borders(Borders::ALL).title(" Memory composition ")),
+        mem_split,
+    );
+
+    // Network: received and sent, side by side.
+    let [rx_area, tx_area] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(net_area);
+    let rx = last(&app.rx_history, rx_area.width.saturating_sub(2));
+    let tx = last(&app.tx_history, tx_area.width.saturating_sub(2));
+    frame.render_widget(
+        Sparkline::default()
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(format!(" ↓ Received {} ", human_rate(app.net_rate.0))),
+            )
+            .data(&rx)
+            .style(tint(Color::Green)),
+        rx_area,
+    );
+    frame.render_widget(
+        Sparkline::default()
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(format!(" ↑ Sent {} ", human_rate(app.net_rate.1))),
+            )
+            .data(&tx)
+            .style(tint(Color::Magenta)),
+        tx_area,
+    );
+}
+
+/// Tab 4: the alerts; Enter jumps to the process concerned.
+fn draw_alerts(frame: &mut Frame, app: &mut App, area: Rect) {
+    if app.alerts.is_empty() {
+        let calm = Paragraph::new(
+            " ✓ No alerts: memory, CPU and memory pressure, long-running busy processes and zombies all look normal.",
+        )
+        .wrap(Wrap { trim: true })
+        .block(Block::default().borders(Borders::ALL).title(" Alerts "));
+        frame.render_widget(calm, area);
+        return;
+    }
+    let header = Row::new(["LEVEL", "MESSAGE", "ACTION"])
+        .style(Style::new().add_modifier(Modifier::BOLD | Modifier::REVERSED));
+    let rows: Vec<Row> = app
+        .alerts
+        .iter()
+        .map(|a| {
+            let (level, style) = match a.level {
+                Level::Critical => ("‼ critical", tint(Color::Red).add_modifier(Modifier::BOLD)),
+                Level::Warning => ("⚠ warning", tint(Color::Yellow)),
+            };
+            let action = if a.pid.is_some() { "Enter: show" } else { "" };
+            Row::new(vec![
+                Cell::from(level).style(style),
+                Cell::from(a.text.clone()),
+                Cell::from(action),
+            ])
+        })
+        .collect();
+    let widths = [Constraint::Length(11), Constraint::Min(30), Constraint::Length(12)];
+    let title = format!(" Alerts · {} · Enter shows the process ", app.alerts.len());
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(Block::default().borders(Borders::ALL).title(title))
+        .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED | Modifier::BOLD))
+        .highlight_symbol("▶ ");
+    frame.render_stateful_widget(table, area, &mut app.alert_table);
+}
+
+// ---- Small helpers for the views ----
+
+/// The newest points that fit the width (a Sparkline draws from the left).
+fn last(history: &VecDeque<u64>, width: u16) -> Vec<u64> {
+    let skip = history.len().saturating_sub(width as usize);
+    history.iter().skip(skip).copied().collect()
+}
+
+fn human_rate(bytes_per_sec: u64) -> String {
+    let b = bytes_per_sec as f64;
+    if b >= 1024.0 * 1024.0 {
+        format!("{:.1} MB/s", b / 1024.0 / 1024.0)
+    } else if b >= 1024.0 {
+        format!("{:.1} KB/s", b / 1024.0)
+    } else {
+        format!("{b:.0} B/s")
+    }
+}
+
+fn short_secs(s: u64) -> String {
+    if s >= 60 { format!("{} min", s / 60) } else { format!("{s} s") }
+}
+
+// ---- Process table colours (skip these three if you already added them) ----
+
+/// A state's colour. Sleeping stays plain: it's the normal state, so the others stand out.
+fn state_style(state: ProcState) -> Style {
+    match state {
+        ProcState::Running => tint(Color::Green),
+        ProcState::DiskSleep => tint(Color::Magenta),
+        ProcState::Stopped | ProcState::TracingStop => tint(Color::Yellow),
+        ProcState::Zombie | ProcState::Dead => tint(Color::Red),
+        _ => Style::new(),
+    }
+}
+
+/// CPU % / MEM % cells: plain when low, yellow above 50 %, bold red above 80 %.
+fn heat(percent: f64) -> Style {
+    if percent > 80.0 {
+        tint(Color::Red).add_modifier(Modifier::BOLD)
+    } else if percent > 50.0 {
+        tint(Color::Yellow)
+    } else {
+        Style::new()
+    }
+}
+
+/// The sort column's name, for the table title.
+fn sort_label(by: SortBy) -> &'static str {
+    match by {
+        SortBy::Cpu => "CPU%",
+        SortBy::Mem => "MEM%",
+        SortBy::Time => "CPU time",
+        SortBy::Pid => "PID",
+        SortBy::Name => "name",
+    }
 }
 
 #[cfg(test)]

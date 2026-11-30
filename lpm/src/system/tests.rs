@@ -74,3 +74,14 @@ fn swap_used_is_total_minus_free() {
     };
     assert_eq!(info.swap_used_kb(), 1500);
 }
+#[test]
+fn network_bytes_skip_loopback() {
+    let text = "Inter-|   Receive\n face |bytes packets\n    lo: 500 5 0 0 0 0 0 0 500 5 0 0 0 0 0 0\n  eth0: 1000 10 0 0 0 0 0 0 300 3 0 0 0 0 0 0\n";
+    assert_eq!(parse_net_dev(text), (1000, 300));
+}
+
+#[test]
+fn pressure_reads_avg10() {
+    let text = "some avg10=12.50 avg60=3.00 avg300=1.00 total=123\nfull avg10=1.00 avg60=0 avg300=0 total=1\n";
+    assert_eq!(parse_pressure(text), Some(12.5));
+}

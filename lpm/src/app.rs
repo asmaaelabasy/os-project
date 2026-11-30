@@ -2,6 +2,7 @@
 // and which "mode" we are in. Rights are decided at launch: LPM runs either as root or not.
 use std::cmp::Ordering;
 use std::time::{Duration, Instant};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use ratatui::crossterm::event::KeyCode;
 use ratatui::widgets::TableState;
@@ -14,7 +15,8 @@ use crate::safety::{self, Verdict};
 use crate::system::{self, SystemInfo};
 use crate::tree;
 use crate::users::Users;
-
+use crate::alerts::{self, Alert};
+use crate::groups;
 pub const REFRESH_EVERY: Duration = Duration::from_secs(2);
 pub const GRACE: Duration = Duration::from_secs(5); // how long a polite SIGTERM may take
 const PAGE: i64 = 10; // rows moved by PageUp / PageDown
@@ -90,6 +92,35 @@ pub enum Mode {
     },
 }
 
+const HISTORY: usize = 300; // points kept per graph (10 min at 2 s)
+
+/// The four views (tabs). Tab / Shift+Tab move between them; 1–4 jump straight to one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum View {
+    Processes,
+    Groups,
+    Performance,
+    Alerts,
+}
+
+impl View {
+    const ALL: [View; 4] = [View::Processes, View::Groups, View::Performance, View::Alerts];
+
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|&v| v == self).unwrap_or(0)
+    }
+    fn next(self) -> View {
+        Self::ALL[(self.index() + 1) % Self::ALL.len()]
+    }
+    fn previous(self) -> View {
+        Self::ALL[(self.index() + Self::ALL.len() - 1) % Self::ALL.len()]
+    }
+    /// '1' → Processes … '4' → Alerts
+    fn from_digit(c: char) -> Option<View> {
+        let n = c.to_digit(10)? as usize;
+        Self::ALL.get(n.checked_sub(1)?).copied()
+    }
+}
 pub struct App {
     pub snapshot: Snapshot,
     pub system: SystemInfo,
@@ -108,6 +139,16 @@ pub struct App {
     pub mode: Mode,
     pub message: Option<String>,
     pub cpu_percent: Vec<f64>, // per-core CPU % (for the header)
+    pub view: View,
+    pub group_table: TableState,              // selection in the Groups view
+    pub alert_table: TableState,              // selection in the Alerts view
+    pub cpu_history: VecDeque<u64>,           // average CPU %, one point per refresh
+    pub mem_history: VecDeque<u64>,           // memory in use %
+    pub rx_history: VecDeque<u64>,            // bytes/s received
+    pub tx_history: VecDeque<u64>,            // bytes/s sent
+    pub net_rate: (u64, u64),                 // current (received, sent) bytes/s
+    pub alerts: Vec<Alert>,
+    busy_since: HashMap<(i32, u64), Instant>, // when each process became very busy
 }
 
 impl App {
@@ -139,17 +180,35 @@ impl App {
             message: None,
             system: system_now,
             cpu_percent,
+                        view: View::Processes,
+            group_table: TableState::default().with_selected(Some(0)),
+            alert_table: TableState::default().with_selected(Some(0)),
+            cpu_history: VecDeque::new(),
+            mem_history: VecDeque::new(),
+            rx_history: VecDeque::new(),
+            tx_history: VecDeque::new(),
+            net_rate: (0, 0),
+            alerts: Vec::new(),
+            busy_since: HashMap::new(),
         };
         app.order_rows();
         app.move_to(0);
+        app.update_alerts();
         Ok(app)
     }
 
     /// New reading of /proc; keeps the highlight on the same process.
     pub fn refresh(&mut self) {
+
         let system_now = system::load();
-        self.cpu_percent = system::cpu_usage(&self.system, &system_now); // per core, over the last 2 s
+        let elapsed = self.last_refresh.elapsed().as_secs_f64().max(0.001);
+        self.cpu_percent = system::cpu_usage(&self.system, &system_now);
+        self.net_rate = (
+            (system_now.net_rx_bytes.saturating_sub(self.system.net_rx_bytes) as f64 / elapsed) as u64,
+            (system_now.net_tx_bytes.saturating_sub(self.system.net_tx_bytes) as f64 / elapsed) as u64,
+        );
         self.system = system_now;
+        self.record_history();
         match collector::load() {
             Ok(mut current) => {
                 collector::calculate_cpu(&self.snapshot, &mut current);
@@ -165,8 +224,102 @@ impl App {
             }
         }
         self.last_refresh = Instant::now();
+        self.update_alerts();
     }
 
+        // One point per refresh for each Performance graph.
+    fn record_history(&mut self) {
+        let cores = self.cpu_percent.len().max(1) as f64;
+        let cpu = self.cpu_percent.iter().sum::<f64>() / cores;
+        let mem = system::percent(self.system.mem_used_kb(), self.system.mem_total_kb);
+        push_point(&mut self.cpu_history, cpu.round() as u64);
+        push_point(&mut self.mem_history, mem.round() as u64);
+        push_point(&mut self.rx_history, self.net_rate.0);
+        push_point(&mut self.tx_history, self.net_rate.1);
+    }
+
+    // Remembers since when each process is very busy, then asks the alert rules.
+    fn update_alerts(&mut self) {
+        let now = Instant::now();
+        let busy: HashSet<(i32, u64)> = self
+            .snapshot
+            .processes
+            .iter()
+            .filter(|p| p.cpu_percent >= alerts::BUSY_PERCENT)
+            .map(|p| (p.pid, p.start_time))
+            .collect();
+        self.busy_since.retain(|k, _| busy.contains(k)); // calm again (or gone) → forget
+        for k in busy {
+            self.busy_since.entry(k).or_insert(now); // newly busy → start the clock
+        }
+        self.alerts = alerts::check(&self.snapshot.processes, &self.system, &self.busy_since, now);
+    }
+
+    /// The program groups (computed from the current snapshot).
+    pub fn groups(&self) -> Vec<groups::Group> {
+        groups::by_name(&self.snapshot.processes)
+    }
+
+    // Keys that work in every view. Returns true if the key was used.
+    fn key_common(&mut self, key: KeyCode) -> bool {
+        match key {
+            KeyCode::Char('q') => self.running = false,
+            KeyCode::Tab => self.view = self.view.next(),
+            KeyCode::BackTab => self.view = self.view.previous(), // Shift + Tab
+            KeyCode::Char(c @ '1'..='4') => {
+                if let Some(view) = View::from_digit(c) {
+                    self.view = view;
+                }
+            }
+            _ => return false,
+        }
+        self.message = None;
+        true
+    }
+
+    // Groups view: move, and Enter shows that program's processes.
+    fn key_groups(&mut self, key: KeyCode) {
+        let groups = self.groups();
+        let last = groups.len().saturating_sub(1);
+        let current = self.group_table.selected().unwrap_or(0);
+        match key {
+            KeyCode::Down => self.group_table.select(Some((current + 1).min(last))),
+            KeyCode::Up => self.group_table.select(Some(current.saturating_sub(1))),
+            KeyCode::Enter => {
+                if let Some(g) = groups.get(current) {
+                    self.filter = g.name.clone();
+                    self.view = View::Processes;
+                    self.message = Some(format!(
+                        " Showing processes matching \"{}\" ({} in the group) · Esc = all",
+                        g.name, g.count
+                    ));
+                    self.reorder();
+                    self.move_to(0);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Alerts view: move, and Enter shows the process the alert is about.
+    fn key_alerts(&mut self, key: KeyCode) {
+        let last = self.alerts.len().saturating_sub(1);
+        let current = self.alert_table.selected().unwrap_or(0);
+        match key {
+            KeyCode::Down => self.alert_table.select(Some((current + 1).min(last))),
+            KeyCode::Up => self.alert_table.select(Some(current.saturating_sub(1))),
+            KeyCode::Enter => {
+                if let Some(pid) = self.alerts.get(current).and_then(|a| a.pid) {
+                    self.view = View::Processes;
+                    self.filter.clear(); // make sure a filter doesn't hide it
+                    self.reorder();
+                    self.select_pid(pid);
+                    self.message = Some(format!(" Showing PID {pid} from the alert · k to act on it"));
+                }
+            }
+            _ => {}
+        }
+    }
     /// Called on every pass of the main loop. Returns true if the screen should be redrawn.
     pub fn tick(&mut self) -> bool {
         let Mode::Waiting {
@@ -226,6 +379,15 @@ impl App {
     }
 
     fn key_normal(&mut self, key: KeyCode) {
+                if self.key_common(key) {
+            return;
+        }
+        match self.view {
+            View::Groups => return self.key_groups(key),
+            View::Alerts => return self.key_alerts(key),
+            View::Performance => return, // only the common keys there
+            View::Processes => {}
+        }
         match key {
             KeyCode::Char('q') => self.running = false,
             KeyCode::Char('/') => self.mode = Mode::Filtering,
@@ -767,7 +929,13 @@ pub fn describe(targets: &[Target]) -> String {
         ),
     }
 }
-
+// Adds a point to a graph's history, dropping the oldest when it's full.
+fn push_point(history: &mut VecDeque<u64>, value: u64) {
+    if history.len() == HISTORY {
+        history.pop_front();
+    }
+    history.push_back(value);
+}
 fn matches(p: &Process, filter: &str) -> bool {
     filter.is_empty()
         || p.name.to_lowercase().contains(filter)
