@@ -77,17 +77,24 @@ pub enum Mode {
     Filtering,
     ConfirmEnd(EndBox),
     /// Signals sent; waiting for ALL of these to end (one process, or a whole family).
-    Waiting { targets: Vec<Target>, since: Instant, forced: bool },
+    Waiting {
+        targets: Vec<Target>,
+        since: Instant,
+        forced: bool,
+    },
     /// Some ignored SIGTERM: "Force them?"
     ConfirmForce(Vec<Target>),
-    ConfirmRenice { target: Target, new_nice: i64 },
+    ConfirmRenice {
+        target: Target,
+        new_nice: i64,
+    },
 }
 
 pub struct App {
     pub snapshot: Snapshot,
     pub system: SystemInfo,
-    pub rows: Vec<usize>,         // display order: indexes into snapshot.processes
-    pub prefixes: Vec<String>,    // tree lines for each row ("" in list view)
+    pub rows: Vec<usize>,      // display order: indexes into snapshot.processes
+    pub prefixes: Vec<String>, // tree lines for each row ("" in list view)
     pub table: TableState,
     selected: Option<(i32, u64)>, // the highlighted process, by (PID, start time)
     pub users: Users,
@@ -100,19 +107,22 @@ pub struct App {
     pub tree: bool,
     pub mode: Mode,
     pub message: Option<String>,
+    pub cpu_percent: Vec<f64>, // per-core CPU % (for the header)
 }
 
 impl App {
     /// Two quick readings, so CPU % is correct on the very first screen.
     pub fn new(users: Users) -> std::io::Result<App> {
         let first = collector::load()?;
-        std::thread::sleep(Duration::from_millis(500));
-        let mut snapshot = collector::load()?;
-        collector::calculate_cpu(&first, &mut snapshot);
+        let first_sys = system::load();
 
+        let mut snapshot = collector::load()?;
+        let system_now = system::load();
+
+        collector::calculate_cpu(&first, &mut snapshot);
+        let cpu_percent = system::cpu_usage(&first_sys, &system_now);
         let mut app = App {
             snapshot,
-            system: system::load(),
             rows: Vec::new(),
             prefixes: Vec::new(),
             table: TableState::default(),
@@ -127,6 +137,8 @@ impl App {
             tree: false,
             mode: Mode::Normal,
             message: None,
+            system: system_now,
+            cpu_percent,
         };
         app.order_rows();
         app.move_to(0);
@@ -135,7 +147,9 @@ impl App {
 
     /// New reading of /proc; keeps the highlight on the same process.
     pub fn refresh(&mut self) {
-        self.system = system::load();
+        let system_now = system::load();
+        self.cpu_percent = system::cpu_usage(&self.system, &system_now); // per core, over the last 2 s
+        self.system = system_now;
         match collector::load() {
             Ok(mut current) => {
                 collector::calculate_cpu(&self.snapshot, &mut current);
@@ -145,8 +159,9 @@ impl App {
                 self.refresh_error = None;
             }
             Err(e) => {
-                self.refresh_error =
-                    Some(format!(" ⚠ Refresh failed ({e}): showing the previous data"));
+                self.refresh_error = Some(format!(
+                    " ⚠ Refresh failed ({e}): showing the previous data"
+                ));
             }
         }
         self.last_refresh = Instant::now();
@@ -154,7 +169,12 @@ impl App {
 
     /// Called on every pass of the main loop. Returns true if the screen should be redrawn.
     pub fn tick(&mut self) -> bool {
-        let Mode::Waiting { targets, since, forced } = self.mode.clone() else {
+        let Mode::Waiting {
+            targets,
+            since,
+            forced,
+        } = self.mode.clone()
+        else {
             return false;
         };
         let alive: Vec<Target> = targets
@@ -163,7 +183,11 @@ impl App {
             .cloned()
             .collect();
         if alive.is_empty() {
-            let how = if forced { "ended (forced with SIGKILL)" } else { "closed politely" };
+            let how = if forced {
+                "ended (forced with SIGKILL)"
+            } else {
+                "closed politely"
+            };
             self.message = Some(format!(
                 " ✓ {} {how} after {:.1} s",
                 describe(&targets),
@@ -191,7 +215,9 @@ impl App {
             Mode::Normal => self.key_normal(key),
             Mode::Filtering => self.key_filtering(key),
             Mode::ConfirmEnd(b) => self.key_confirm_end(key, b),
-            Mode::Waiting { targets, forced, .. } => self.key_waiting(key, targets, forced),
+            Mode::Waiting {
+                targets, forced, ..
+            } => self.key_waiting(key, targets, forced),
             Mode::ConfirmForce(targets) => self.key_confirm_force(key, targets),
             Mode::ConfirmRenice { target, new_nice } => {
                 self.key_confirm_renice(key, target, new_nice)
@@ -323,7 +349,10 @@ impl App {
             KeyCode::Char('f') if !forced => self.force(targets),
             KeyCode::Esc => {
                 self.mode = Mode::Normal;
-                self.message = Some(format!(" Stopped waiting: {} may still be running", describe(&targets)));
+                self.message = Some(format!(
+                    " Stopped waiting: {} may still be running",
+                    describe(&targets)
+                ));
             }
             _ => {}
         }
@@ -369,7 +398,9 @@ impl App {
 
     // k: permission, then safety (B1), consequences (B3) and family (B2), then the End box.
     fn start_end(&mut self) {
-        let Some(t) = self.selected_target() else { return };
+        let Some(t) = self.selected_target() else {
+            return;
+        };
         if !self.may_act_on(&t) {
             return;
         }
@@ -380,14 +411,21 @@ impl App {
                     self.select_pid(pid);
                 }
             }
-            Verdict::Allow { mut warnings, needs_yes } => {
+            Verdict::Allow {
+                mut warnings,
+                needs_yes,
+            } => {
                 let found = consequences::assess(t.pid, &t.owner);
                 warnings.extend(found.warnings);
                 let family = self.family_of(&t);
                 if !family.is_empty() {
                     let direct = family.iter().filter(|(_, depth)| *depth == 1).count();
                     let deeper = family.len() - direct;
-                    let more = if deeper > 0 { format!(", plus {deeper} further down") } else { String::new() };
+                    let more = if deeper > 0 {
+                        format!(", plus {deeper} further down")
+                    } else {
+                        String::new()
+                    };
                     warnings.push(format!(
                         "⚠ It has {direct} child process{}{more}. Ending only {} will NOT end them: \
                          they keep running, adopted by PID 1 or a 'subreaper' (e.g. systemd --user).",
@@ -420,7 +458,11 @@ impl App {
         }
         match actions::send_signal(t.pid, Signal::Term) {
             Ok(()) => {
-                self.mode = Mode::Waiting { targets: vec![t], since: Instant::now(), forced: false }
+                self.mode = Mode::Waiting {
+                    targets: vec![t],
+                    since: Instant::now(),
+                    forced: false,
+                }
             }
             Err(e) => {
                 self.message = Some(format!(" ✗ {e}"));
@@ -445,8 +487,12 @@ impl App {
         for (m, depth) in family {
             match safety::assess(&m, &self.snapshot) {
                 Verdict::Block { .. } => {}
-                Verdict::Allow { needs_yes: true, .. } => protected.push(m.name),
-                Verdict::Allow { needs_yes: false, .. } => members.push((m, depth)),
+                Verdict::Allow {
+                    needs_yes: true, ..
+                } => protected.push(m.name),
+                Verdict::Allow {
+                    needs_yes: false, ..
+                } => members.push((m, depth)),
             }
         }
         if !protected.is_empty() {
@@ -477,7 +523,11 @@ impl App {
                 self.message = Some(" Nothing to end: they had already ended".to_string());
             }
         } else {
-            self.mode = Mode::Waiting { targets: sent, since: Instant::now(), forced: false };
+            self.mode = Mode::Waiting {
+                targets: sent,
+                since: Instant::now(),
+                forced: false,
+            };
         }
     }
 
@@ -497,7 +547,11 @@ impl App {
         self.mode = if sent.is_empty() {
             Mode::Normal
         } else {
-            Mode::Waiting { targets: sent, since: Instant::now(), forced: true }
+            Mode::Waiting {
+                targets: sent,
+                since: Instant::now(),
+                forced: true,
+            }
         };
     }
 
@@ -510,14 +564,21 @@ impl App {
     fn stop_service(&mut self, service: Service) {
         self.mode = Mode::Normal;
         self.message = Some(match consequences::stop_service(&service) {
-            Ok(()) => format!(" ✓ Asked systemd to stop {}: it won't restart", service.unit),
+            Ok(()) => format!(
+                " ✓ Asked systemd to stop {}: it won't restart",
+                service.unit
+            ),
             Err(e) => format!(" ✗ Could not stop {}: {e}", service.unit),
         });
         self.refresh_soon();
     }
 
     fn pause_or_resume(&mut self, t: &Target) {
-        let (signal, verb) = if t.paused { (Signal::Cont, "Resumed") } else { (Signal::Stop, "Paused") };
+        let (signal, verb) = if t.paused {
+            (Signal::Cont, "Resumed")
+        } else {
+            (Signal::Stop, "Paused")
+        };
         self.message = Some(match actions::send_signal(t.pid, signal) {
             Ok(()) => format!(" ✓ {verb} {} ({})", t.name, t.pid),
             Err(e) => format!(" ✗ {e}"),
@@ -526,7 +587,9 @@ impl App {
     }
 
     fn ask_renice(&mut self, delta: i64) {
-        let Some(t) = self.selected_target() else { return };
+        let Some(t) = self.selected_target() else {
+            return;
+        };
         let new_nice = (t.nice + delta).clamp(-20, 19);
         if new_nice == t.nice {
             return; // already at the limit
@@ -541,7 +604,10 @@ impl App {
             return;
         }
         if delta > 0 && !root {
-            self.mode = Mode::ConfirmRenice { target: t, new_nice }; // one-way for normal users
+            self.mode = Mode::ConfirmRenice {
+                target: t,
+                new_nice,
+            }; // one-way for normal users
         } else {
             self.apply_renice(&t, new_nice);
         }
@@ -549,7 +615,10 @@ impl App {
 
     fn apply_renice(&mut self, t: &Target, new_nice: i64) {
         self.message = Some(match actions::set_nice(t.pid, new_nice as i32) {
-            Ok(()) => format!(" ✓ {} ({}) priority: nice {} → {new_nice}", t.name, t.pid, t.nice),
+            Ok(()) => format!(
+                " ✓ {} ({}) priority: nice {} → {new_nice}",
+                t.name, t.pid, t.nice
+            ),
             Err(e) => format!(" ✗ {e}"),
         });
         self.refresh_soon();
@@ -608,7 +677,11 @@ impl App {
             .collect();
         rows.sort_by(|&a, &b| {
             let order = compare(&procs[a], &procs[b], self.sort_by);
-            let order = if self.descending { order.reverse() } else { order };
+            let order = if self.descending {
+                order.reverse()
+            } else {
+                order
+            };
             order.then(procs[a].pid.cmp(&procs[b].pid))
         });
         self.rows = rows;
@@ -653,7 +726,11 @@ impl App {
     }
 
     fn select_pid(&mut self, pid: i32) {
-        if let Some(row) = self.rows.iter().position(|&i| self.snapshot.processes[i].pid == pid) {
+        if let Some(row) = self
+            .rows
+            .iter()
+            .position(|&i| self.snapshot.processes[i].pid == pid)
+        {
             self.move_to(row);
         }
     }
@@ -661,7 +738,10 @@ impl App {
 
 /// The one refusal sentence for anything that needs root.
 pub fn needs_admin(t: &Target) -> String {
-    format!(" ✗ {} ({}) needs administrator rights: restart LPM as administrator", t.name, t.pid)
+    format!(
+        " ✗ {} ({}) needs administrator rights: restart LPM as administrator",
+        t.name, t.pid
+    )
 }
 
 /// The refusal when a family has members that need "yes" (nothing is sent).

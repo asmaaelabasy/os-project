@@ -14,11 +14,26 @@ fn fdinfo_flags_show_write_access() {
 #[test]
 fn only_real_files_count_as_written() {
     let files = vec![
-        OpenFile { target: "/home/u/notes.txt".into(), writable: true },
-        OpenFile { target: "/home/u/notes.txt".into(), writable: true }, // same file twice
-        OpenFile { target: "/dev/pts/2".into(), writable: true },        // the terminal
-        OpenFile { target: "pipe:[555]".into(), writable: true },
-        OpenFile { target: "/etc/hosts".into(), writable: false },       // read-only
+        OpenFile {
+            target: "/home/u/notes.txt".into(),
+            writable: true,
+        },
+        OpenFile {
+            target: "/home/u/notes.txt".into(),
+            writable: true,
+        }, // same file twice
+        OpenFile {
+            target: "/dev/pts/2".into(),
+            writable: true,
+        }, // the terminal
+        OpenFile {
+            target: "pipe:[555]".into(),
+            writable: true,
+        },
+        OpenFile {
+            target: "/etc/hosts".into(),
+            writable: false,
+        }, // read-only
     ];
     assert_eq!(written_paths(&files), vec!["/home/u/notes.txt".to_string()]);
 }
@@ -50,7 +65,10 @@ fn services_are_found_in_cgroup() {
         service_of("0::/user.slice/user-1000.slice/user@1000.service/app.slice/lpm-demo.service\n"),
         Some(("lpm-demo.service".to_string(), true))
     );
-    assert_eq!(service_of("0::/user.slice/user-1000.slice/user@1000.service/init.scope\n"), None);
+    assert_eq!(
+        service_of("0::/user.slice/user-1000.slice/user@1000.service/init.scope\n"),
+        None
+    );
     assert_eq!(service_of("0::/non-systemd\n"), None);
 }
 
@@ -74,7 +92,10 @@ fn long_paths_are_shortened() {
 }
 #[test]
 fn user_services_under_root_name_the_owner() {
-    assert!(manager_args(false, true, "osasmaa").is_empty());   // system service
+    assert!(manager_args(false, true, "osasmaa").is_empty()); // system service
     assert_eq!(manager_args(true, false, "osasmaa"), vec!["--user"]); // normal user: own manager
-    assert_eq!(manager_args(true, true, "alice"), vec!["--user", "--machine=alice@"]);
+    assert_eq!(
+        manager_args(true, true, "alice"),
+        vec!["--user", "--machine=alice@"]
+    );
 }

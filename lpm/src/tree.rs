@@ -22,13 +22,23 @@ pub fn children_map(procs: &[Process]) -> HashMap<i32, Vec<usize>> {
 
 /// Everything under `pid` (children, grandchildren...) as (index, depth), depth 1 = child.
 /// Tree order: each process is followed by its own descendants.
-pub fn descendants(procs: &[Process], map: &HashMap<i32, Vec<usize>>, pid: i32) -> Vec<(usize, usize)> {
+pub fn descendants(
+    procs: &[Process],
+    map: &HashMap<i32, Vec<usize>>,
+    pid: i32,
+) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     collect(procs, map, pid, 1, &mut out);
     out
 }
 
-fn collect(procs: &[Process], map: &HashMap<i32, Vec<usize>>, pid: i32, depth: usize, out: &mut Vec<(usize, usize)>) {
+fn collect(
+    procs: &[Process],
+    map: &HashMap<i32, Vec<usize>>,
+    pid: i32,
+    depth: usize,
+    out: &mut Vec<(usize, usize)>,
+) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -55,14 +65,29 @@ pub fn tree_rows(procs: &[Process], keep: &dyn Fn(&Process) -> bool) -> Vec<(usi
     let mut rows = Vec::new();
     for r in roots {
         if kept(procs, &map, r, keep, 0) {
-            add_subtree(procs, &map, r, String::new(), String::new(), keep, 0, &mut rows);
+            add_subtree(
+                procs,
+                &map,
+                r,
+                String::new(),
+                String::new(),
+                keep,
+                0,
+                &mut rows,
+            );
         }
     }
     rows
 }
 
 // Is this process, or anything below it, worth showing?
-fn kept(procs: &[Process], map: &HashMap<i32, Vec<usize>>, i: usize, keep: &dyn Fn(&Process) -> bool, depth: usize) -> bool {
+fn kept(
+    procs: &[Process],
+    map: &HashMap<i32, Vec<usize>>,
+    i: usize,
+    keep: &dyn Fn(&Process) -> bool,
+    depth: usize,
+) -> bool {
     keep(&procs[i])
         || (depth < MAX_DEPTH
             && map
@@ -88,13 +113,27 @@ fn add_subtree(
     }
     let kids: Vec<usize> = map
         .get(&procs[i].pid)
-        .map(|k| k.iter().copied().filter(|&c| kept(procs, map, c, keep, depth + 1)).collect())
+        .map(|k| {
+            k.iter()
+                .copied()
+                .filter(|&c| kept(procs, map, c, keep, depth + 1))
+                .collect()
+        })
         .unwrap_or_default();
     for (n, &c) in kids.iter().enumerate() {
         let last = n + 1 == kids.len();
         let branch = if last { "└─ " } else { "├─ " };
         let carry = if last { "   " } else { "│  " }; // what the grandchildren see on this column
-        add_subtree(procs, map, c, format!("{indent}{branch}"), format!("{indent}{carry}"), keep, depth + 1, rows);
+        add_subtree(
+            procs,
+            map,
+            c,
+            format!("{indent}{branch}"),
+            format!("{indent}{carry}"),
+            keep,
+            depth + 1,
+            rows,
+        );
     }
 }
 

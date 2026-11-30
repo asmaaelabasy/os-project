@@ -89,7 +89,9 @@ fn start_screen_keys(terminal: &mut ratatui::DefaultTerminal) -> std::io::Result
                 KeyCode::Char('a') => return Ok(Some(true)),
                 KeyCode::Char('u') | KeyCode::Enter => return Ok(Some(false)),
                 KeyCode::Char('q') | KeyCode::Esc => return Ok(None),
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(None),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    return Ok(None);
+                }
                 _ => {}
             }
         }
@@ -119,14 +121,25 @@ fn password_box(terminal: &mut ratatui::DefaultTerminal) -> std::io::Result<Star
     loop {
         let typed = password.0.chars().count();
         terminal.draw(|frame| ui::draw_password(frame, typed, note.as_deref()))?;
-        let Event::Key(key) = event::read()? else { continue };
+        let Event::Key(key) = event::read()? else {
+            continue;
+        };
         if key.kind != KeyEventKind::Press {
             continue;
         }
-        let ctrl_c = key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
+        let ctrl_c =
+            key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL);
         match key.code {
-            KeyCode::Esc => return Ok(Start::User(Some(format!(" ⚠ No password entered: {FALLBACK}")))),
-            _ if ctrl_c => return Ok(Start::User(Some(format!(" ⚠ No password entered: {FALLBACK}")))),
+            KeyCode::Esc => {
+                return Ok(Start::User(Some(format!(
+                    " ⚠ No password entered: {FALLBACK}"
+                ))));
+            }
+            _ if ctrl_c => {
+                return Ok(Start::User(Some(format!(
+                    " ⚠ No password entered: {FALLBACK}"
+                ))));
+            }
             KeyCode::Char(c) if password.0.len() + c.len_utf8() <= password.0.capacity() => {
                 password.0.push(c)
             }
@@ -149,7 +162,9 @@ fn password_box(terminal: &mut ratatui::DefaultTerminal) -> std::io::Result<Star
                         note = Some(ui::tries_left_text(tries_left));
                     }
                     Err(e) => {
-                        return Ok(Start::User(Some(format!(" ⚠ Could not start sudo ({e}): {FALLBACK}"))))
+                        return Ok(Start::User(Some(format!(
+                            " ⚠ Could not start sudo ({e}): {FALLBACK}"
+                        ))));
                     }
                 }
             }
@@ -197,7 +212,12 @@ fn relaunch_as_admin() -> String {
         Ok(path) => path,
         Err(e) => return format!(" ⚠ Could not find LPM's program file ({e}): {FALLBACK}"),
     };
-    let status = match Command::new("sudo").arg("-n").arg(&exe).arg("--admin").status() {
+    let status = match Command::new("sudo")
+        .arg("-n")
+        .arg(&exe)
+        .arg("--admin")
+        .status()
+    {
         Ok(status) => status,
         Err(e) => return format!(" ⚠ Could not start LPM as administrator ({e}): {FALLBACK}"),
     };
@@ -219,7 +239,9 @@ fn run(terminal: &mut ratatui::DefaultTerminal, app: &mut app::App) -> std::io::
         if event::poll(Duration::from_millis(250))? {
             match event::read()? {
                 Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                    if key.code == KeyCode::Char('c')
+                        && key.modifiers.contains(KeyModifiers::CONTROL)
+                    {
                         app.running = false; // Ctrl + C quits, like q
                     } else {
                         app.on_key(key.code);

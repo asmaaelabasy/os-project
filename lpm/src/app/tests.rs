@@ -23,9 +23,9 @@ fn proc(pid: i32, name: &str, command: &str, cpu: f64) -> Process {
 #[test]
 fn filter_matches_name_command_or_pid() {
     let web = proc(4516, "python3", "python3 -m http.server 8080", 0.0);
-    assert!(matches(&web, "python"));  // name
-    assert!(matches(&web, "8080"));    // command line
-    assert!(matches(&web, "4516"));    // exact PID
+    assert!(matches(&web, "python")); // name
+    assert!(matches(&web, "8080")); // command line
+    assert!(matches(&web, "4516")); // exact PID
     assert!(!matches(&web, "sleep"));
 }
 
@@ -62,7 +62,10 @@ fn refusal_says_restart_as_administrator() {
         nice: 0,
         paused: false,
     };
-    assert_eq!(needs_admin(&t), " ✗ cron (207) needs administrator rights: restart LPM as administrator");
+    assert_eq!(
+        needs_admin(&t),
+        " ✗ cron (207) needs administrator rights: restart LPM as administrator"
+    );
 }
 
 #[test]

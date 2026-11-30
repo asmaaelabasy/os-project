@@ -17,18 +17,30 @@ const SHELLS: [&str; 6] = ["bash", "sh", "zsh", "fish", "dash", "ksh"];
 /// The result of examining a target.
 pub enum Verdict {
     /// Don't act. `select` = a PID to highlight instead (e.g. a zombie's parent).
-    Block { message: String, select: Option<i32> },
+    Block {
+        message: String,
+        select: Option<i32>,
+    },
     /// Acting is allowed; show these warnings. `needs_yes` = the user must type "yes".
-    Allow { warnings: Vec<String>, needs_yes: bool },
+    Allow {
+        warnings: Vec<String>,
+        needs_yes: bool,
+    },
 }
 
 pub fn assess(t: &Target, snap: &Snapshot) -> Verdict {
     // 1. Is it still the same process?
     let Some(now) = collector::fresh(t.pid) else {
-        return block(format!("{} ({}) has already ended: nothing was sent", t.name, t.pid));
+        return block(format!(
+            "{} ({}) has already ended: nothing was sent",
+            t.name, t.pid
+        ));
     };
     if now.start_time != t.start_time {
-        return block(format!("PID {} now belongs to a different process: nothing was sent", t.pid));
+        return block(format!(
+            "PID {} now belongs to a different process: nothing was sent",
+            t.pid
+        ));
     }
 
     // 2. A zombie has already finished; only its parent can clean it up.
@@ -80,23 +92,39 @@ pub fn assess(t: &Target, snap: &Snapshot) -> Verdict {
 
     // 6. System process.
     if let Some(reason) = system_reason(t, now.flags, &read_cgroup(t.pid), first_normal_uid()) {
-        warnings.push(format!("🔒 System process ({reason}): ending it may disrupt the operating system."));
+        warnings.push(format!(
+            "🔒 System process ({reason}): ending it may disrupt the operating system."
+        ));
         needs_yes = true;
     }
 
-    Verdict::Allow { warnings, needs_yes }
+    Verdict::Allow {
+        warnings,
+        needs_yes,
+    }
 }
 
 fn block(message: String) -> Verdict {
-    Verdict::Block { message, select: None }
+    Verdict::Block {
+        message,
+        select: None,
+    }
 }
 
 fn name_of(snap: &Snapshot, pid: i32) -> String {
-    snap.processes.iter().find(|p| p.pid == pid).map(|p| p.name.clone()).unwrap_or_else(|| "?".to_string())
+    snap.processes
+        .iter()
+        .find(|p| p.pid == pid)
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| "?".to_string())
 }
 
 fn command_of(snap: &Snapshot, pid: i32) -> String {
-    snap.processes.iter().find(|p| p.pid == pid).map(|p| p.command.clone()).unwrap_or_default()
+    snap.processes
+        .iter()
+        .find(|p| p.pid == pid)
+        .map(|p| p.command.clone())
+        .unwrap_or_default()
 }
 
 /// LPM's chain of parents (its shell, terminal, editor...), stopping before PID 1.
@@ -122,7 +150,10 @@ fn is_interactive_shell(name: &str, command: &str) -> bool {
     if command.contains("--init-file") || command.contains("--rcfile") {
         return true;
     }
-    command.split_whitespace().skip(1).all(|arg| arg.starts_with('-'))
+    command
+        .split_whitespace()
+        .skip(1)
+        .all(|arg| arg.starts_with('-'))
         && !command.contains(" -c ")
 }
 
@@ -150,7 +181,9 @@ fn system_service(cgroup: &str) -> Option<String> {
     if !path.starts_with("/system.slice/") {
         return None;
     }
-    path.split('/').find(|part| part.ends_with(".service")).map(str::to_string)
+    path.split('/')
+        .find(|part| part.ends_with(".service"))
+        .map(str::to_string)
 }
 
 fn read_cgroup(pid: i32) -> String {

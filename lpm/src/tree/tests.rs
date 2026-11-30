@@ -36,16 +36,20 @@ fn family() -> Vec<Process> {
 fn descendants_have_depths_in_tree_order() {
     let procs = family();
     let map = children_map(&procs);
-    let pids: Vec<(i32, usize)> =
-        descendants(&procs, &map, 1).iter().map(|&(i, d)| (procs[i].pid, d)).collect();
+    let pids: Vec<(i32, usize)> = descendants(&procs, &map, 1)
+        .iter()
+        .map(|&(i, d)| (procs[i].pid, d))
+        .collect();
     assert_eq!(pids, vec![(10, 1), (11, 2), (12, 2), (20, 1)]);
 }
 
 #[test]
 fn full_tree_has_branch_lines() {
     let procs = family();
-    let rows: Vec<(i32, String)> =
-        tree_rows(&procs, &|_| true).into_iter().map(|(i, pre)| (procs[i].pid, pre)).collect();
+    let rows: Vec<(i32, String)> = tree_rows(&procs, &|_| true)
+        .into_iter()
+        .map(|(i, pre)| (procs[i].pid, pre))
+        .collect();
     assert_eq!(
         rows,
         vec![
@@ -67,6 +71,10 @@ fn filter_keeps_the_ancestors_of_a_match() {
         .collect();
     assert_eq!(
         rows,
-        vec![(1, "".to_string()), (10, "└─ ".to_string()), (12, "   └─ ".to_string())]
+        vec![
+            (1, "".to_string()),
+            (10, "└─ ".to_string()),
+            (12, "   └─ ".to_string())
+        ]
     );
 }

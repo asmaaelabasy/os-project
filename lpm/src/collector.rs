@@ -1,10 +1,9 @@
 // collect process infromation from /proc
+use std::collections::HashMap;
 use std::fmt;
 use std::fs;
 use std::io;
-use std::collections::HashMap;
 use std::time::Instant;
-
 
 use crate::process::{ProcState, Process};
 
@@ -32,9 +31,18 @@ pub struct Snapshot {
 // The collector never prints these; the interface decides how to show them.
 #[derive(Debug)]
 pub enum Problem {
-    Unreadable { pid: i32, file: &'static str, error: io::Error }, // e.g. permission denied
-    BadFormat { pid: i32, file: &'static str },                    // our parser didn't understand it
-    ListEntry { error: io::Error },                                // an entry of /proc itself failed
+    Unreadable {
+        pid: i32,
+        file: &'static str,
+        error: io::Error,
+    }, // e.g. permission denied
+    BadFormat {
+        pid: i32,
+        file: &'static str,
+    }, // our parser didn't understand it
+    ListEntry {
+        error: io::Error,
+    }, // an entry of /proc itself failed
 }
 
 // The human-readable message, so the interface can just print "{problem}".
@@ -62,10 +70,10 @@ enum ReadError {
 // Returns every running process sorted by PID, plus any problems met on the way.
 // Err only when /proc itself cannot be opened.
 pub fn load() -> io::Result<Snapshot> {
-    let taken_at=Instant::now(); //note time of this reading
+    let taken_at = Instant::now(); //note time of this reading
     let mut processes = Vec::new();
     let mut problems = Vec::new();
-    let mut vanished=0;
+    let mut vanished = 0;
 
     for entry in fs::read_dir("/proc")? {
         let entry = match entry {
@@ -81,19 +89,27 @@ pub fn load() -> io::Result<Snapshot> {
         };
         match read_process(pid) {
             Ok(p) => processes.push(p),
-            Err(ReadError::Gone) => vanished+=1,
+            Err(ReadError::Gone) => vanished += 1,
             Err(ReadError::Problem(problem)) => problems.push(problem),
         }
     }
 
     processes.sort_by_key(|p| p.pid);
-    Ok(Snapshot { processes, problems,vanished,taken_at })
+    Ok(Snapshot {
+        processes,
+        problems,
+        vanished,
+        taken_at,
+    })
 }
 
 // Fills cpu_percent in `current` by comparing it with `previous`.
 // Processes are matched by (PID, start time), so a reused PID is never mixed up.
 pub fn calculate_cpu(previous: &Snapshot, current: &mut Snapshot) {
-    let elapsed = current.taken_at.duration_since(previous.taken_at).as_secs_f64();
+    let elapsed = current
+        .taken_at
+        .duration_since(previous.taken_at)
+        .as_secs_f64();
     if elapsed <= 0.0 {
         return;
     }
@@ -131,7 +147,6 @@ struct StatFields {
     flags: u64,
 }
 
-
 // Reads /proc/<pid>/stat (name, state, parent) and /proc/<pid>/status (memory).
 fn read_process(pid: i32) -> Result<Process, ReadError> {
     let stat = read_file(pid, "stat")?;
@@ -148,10 +163,10 @@ fn read_process(pid: i32) -> Result<Process, ReadError> {
             .and_then(|n| n.parse().ok())
             .ok_or_else(|| bad_format(pid, "status"))?,
     };
-        // Every process has a Uid line (even zombies), so a missing one is unexpected.
+    // Every process has a Uid line (even zombies), so a missing one is unexpected.
     let uid = effective_uid(&status).ok_or_else(|| bad_format(pid, "status"))?;
     let command = command_line(&cmdline, &fields.name);
-   Ok(Process {
+    Ok(Process {
         pid,
         ppid: fields.ppid,
         uid,
@@ -160,10 +175,10 @@ fn read_process(pid: i32) -> Result<Process, ReadError> {
         rss_kb,
         cpu_ticks: fields.cpu_ticks,   // NEW
         start_time: fields.start_time, // NEW
-        cpu_percent: 0.0,  
+        cpu_percent: 0.0,
         priority: fields.priority,
         nice: fields.nice,
-        command,            // NEW: filled later by calculate_cpu
+        command, // NEW: filled later by calculate_cpu
     })
 }
 // Reads one file of a process and sorts the failure into "gone" or "problem".
@@ -207,7 +222,16 @@ fn parse_stat(text: &str) -> Option<StatFields> {
     let priority = field(&rest, FIELD_PRIORITY)?.parse().ok()?;
     let nice = field(&rest, FIELD_NICE)?.parse().ok()?;
     let flags: u64 = field(&rest, FIELD_FLAGS)?.parse().ok()?;
-    Some(StatFields { name, state, ppid, cpu_ticks: utime + stime, start_time, priority, nice,flags })
+    Some(StatFields {
+        name,
+        state,
+        ppid,
+        cpu_ticks: utime + stime,
+        start_time,
+        priority,
+        nice,
+        flags,
+    })
 }
 
 // `rest` starts at field 3, so field N is rest[N - 3]. Fields 1–2 aren't in `rest` → None.
@@ -253,7 +277,12 @@ pub struct Fresh {
 pub fn fresh(pid: i32) -> Option<Fresh> {
     let text = read_file(pid, "stat").ok()?;
     let f = parse_stat(&text)?;
-    Some(Fresh { state: f.state, ppid: f.ppid, start_time: f.start_time, flags: f.flags })
+    Some(Fresh {
+        state: f.state,
+        ppid: f.ppid,
+        start_time: f.start_time,
+        flags: f.flags,
+    })
 }
 
 #[cfg(test)]

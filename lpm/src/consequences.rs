@@ -52,7 +52,10 @@ pub fn assess(pid: i32, owner: &str) -> Findings {
                 .to_string(),
         ),
         Some(files) => {
-            let inodes: HashSet<u64> = files.iter().filter_map(|f| socket_inode(&f.target)).collect();
+            let inodes: HashSet<u64> = files
+                .iter()
+                .filter_map(|f| socket_inode(&f.target))
+                .collect();
             let ports = listening_ports(&inodes);
             if !ports.is_empty() {
                 let list: Vec<String> = ports.iter().map(|p| p.to_string()).collect();
@@ -64,10 +67,17 @@ pub fn assess(pid: i32, owner: &str) -> Findings {
 
             let writing = written_paths(&files);
             if !writing.is_empty() {
-                let shown: Vec<String> =
-                    writing.iter().take(MAX_FILES_SHOWN).map(|p| short_path(p)).collect();
+                let shown: Vec<String> = writing
+                    .iter()
+                    .take(MAX_FILES_SHOWN)
+                    .map(|p| short_path(p))
+                    .collect();
                 let more = writing.len().saturating_sub(MAX_FILES_SHOWN);
-                let tail = if more > 0 { format!(" and {more} more") } else { String::new() };
+                let tail = if more > 0 {
+                    format!(" and {more} more")
+                } else {
+                    String::new()
+                };
                 warnings.push(format!(
                     "⚠ It has {} file{} open for writing: {}{tail}. Ending it may lose unsaved data.",
                     writing.len(),
@@ -95,7 +105,11 @@ fn service_of(cgroup: &str) -> Option<(String, bool)> {
 /// `systemctl` aimed at the manager that runs this service.
 fn systemctl(s: &Service) -> Command {
     let mut cmd = Command::new("systemctl");
-    cmd.args(manager_args(s.user, crate::actions::my_uid() == 0, &s.owner));
+    cmd.args(manager_args(
+        s.user,
+        crate::actions::my_uid() == 0,
+        &s.owner,
+    ));
     cmd
 }
 
@@ -111,7 +125,10 @@ fn manager_args(user: bool, root: bool, owner: &str) -> Vec<String> {
 
 /// Asks systemd for the unit's Restart= setting ("always", "on-failure", "no"…).
 fn restart_policy(s: &Service) -> Option<String> {
-    let out = systemctl(s).args(["show", &s.unit, "-p", "Restart", "--value"]).output().ok()?;
+    let out = systemctl(s)
+        .args(["show", &s.unit, "-p", "Restart", "--value"])
+        .output()
+        .ok()?;
     let value = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !value.is_empty()).then_some(value)
 }
@@ -171,7 +188,9 @@ fn open_files(pid: i32) -> Option<Vec<OpenFile>> {
 
 /// "flags:\t0100001" in fdinfo → 0o100001 (the number is written in octal).
 fn parse_flags(fdinfo: &str) -> Option<u32> {
-    let value = fdinfo.lines().find_map(|line| line.strip_prefix("flags:"))?;
+    let value = fdinfo
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:"))?;
     u32::from_str_radix(value.trim(), 8).ok()
 }
 
@@ -212,7 +231,11 @@ fn short_path(path: &str) -> String {
 
 /// "socket:[123456]" → 123456
 fn socket_inode(target: &str) -> Option<u64> {
-    target.strip_prefix("socket:[")?.strip_suffix(']')?.parse().ok()
+    target
+        .strip_prefix("socket:[")?
+        .strip_suffix(']')?
+        .parse()
+        .ok()
 }
 
 /// The TCP ports this process listens on: its socket inodes, matched in /proc/net/tcp and tcp6.

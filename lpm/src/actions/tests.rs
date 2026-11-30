@@ -15,7 +15,10 @@ fn missing_process_is_explained() {
 
 #[test]
 fn renice_without_root_is_explained() {
-    let msg = explain_error(io::Error::from_raw_os_error(libc::EACCES), "changing the priority");
+    let msg = explain_error(
+        io::Error::from_raw_os_error(libc::EACCES),
+        "changing the priority",
+    );
     assert!(msg.contains("only root"));
 }
 

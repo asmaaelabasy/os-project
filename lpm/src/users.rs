@@ -13,7 +13,9 @@ impl Users {
     /// and numbers are shown instead of names.
     pub fn load() -> Users {
         let text = fs::read_to_string("/etc/passwd").unwrap_or_default();
-        Users { names: parse_passwd(&text) }
+        Users {
+            names: parse_passwd(&text),
+        }
     }
 
     /// The user's name, or the number itself if unknown (like ps does).

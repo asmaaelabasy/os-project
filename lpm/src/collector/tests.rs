@@ -53,7 +53,7 @@ fn still_running_checks_pid_and_start_time() {
     let me = std::process::id() as i32;
     let stat = std::fs::read_to_string(format!("/proc/{me}/stat")).unwrap();
     let start = parse_stat(&stat).unwrap().start_time;
-    assert!(still_running(me, start));          // this exact process: alive
-    assert!(!still_running(me, start + 1));     // same PID, different start time: a different process
-    assert!(!still_running(999_999_999, 0));    // no such PID
+    assert!(still_running(me, start)); // this exact process: alive
+    assert!(!still_running(me, start + 1)); // same PID, different start time: a different process
+    assert!(!still_running(999_999_999, 0)); // no such PID
 }

@@ -48,7 +48,10 @@ pub fn set_nice(pid: i32, nice: i32) -> Result<(), String> {
     if rc == 0 {
         Ok(())
     } else {
-        Err(explain_error(io::Error::last_os_error(), "changing the priority"))
+        Err(explain_error(
+            io::Error::last_os_error(),
+            "changing the priority",
+        ))
     }
 }
 
@@ -60,7 +63,9 @@ pub fn my_uid() -> u32 {
 fn explain_error(error: io::Error, what: &str) -> String {
     match error.raw_os_error() {
         Some(libc::EPERM) => {
-            format!("Permission denied: {what} is only allowed on your own processes (or as administrator)")
+            format!(
+                "Permission denied: {what} is only allowed on your own processes (or as administrator)"
+            )
         }
         Some(libc::EACCES) => {
             "Permission denied: only root can raise a process's priority (lower its nice value)"

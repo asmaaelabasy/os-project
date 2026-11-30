@@ -36,16 +36,28 @@ fn proc(pid: i32, ppid: i32, name: &str) -> Process {
 #[test]
 fn terminal_shells_are_interactive_but_scripts_are_not() {
     assert!(is_interactive_shell("bash", "-bash"));
-    assert!(is_interactive_shell("bash", "/bin/bash --init-file /home/u/.vscode-server/x.sh"));
-    assert!(!is_interactive_shell("bash", "bash -c trap \"\" TERM; sleep 100000"));
+    assert!(is_interactive_shell(
+        "bash",
+        "/bin/bash --init-file /home/u/.vscode-server/x.sh"
+    ));
+    assert!(!is_interactive_shell(
+        "bash",
+        "bash -c trap \"\" TERM; sleep 100000"
+    ));
     assert!(!is_interactive_shell("sh", "sh /mnt/c/script.sh"));
     assert!(!is_interactive_shell("sleep", "sleep 100000"));
 }
 
 #[test]
 fn system_service_is_read_from_cgroup() {
-    assert_eq!(system_service("0::/system.slice/cron.service\n"), Some("cron.service".to_string()));
-    assert_eq!(system_service("0::/user.slice/user-1000.slice/session-1.scope\n"), None);
+    assert_eq!(
+        system_service("0::/system.slice/cron.service\n"),
+        Some("cron.service".to_string())
+    );
+    assert_eq!(
+        system_service("0::/user.slice/user-1000.slice/session-1.scope\n"),
+        None
+    );
     assert_eq!(system_service("0::/non-systemd\n"), None);
 }
 

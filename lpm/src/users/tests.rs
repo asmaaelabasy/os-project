@@ -17,6 +17,8 @@ fn bad_lines_are_skipped() {
 
 #[test]
 fn unknown_uid_shows_the_number() {
-    let users = Users { names: HashMap::new() };
+    let users = Users {
+        names: HashMap::new(),
+    };
     assert_eq!(users.name(4242), "4242");
 }
