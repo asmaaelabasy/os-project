@@ -2,6 +2,11 @@
 name = "lpm"
 version = "0.1.0"
 edition = "2024"
+description = "Linux process manager for the terminal"
+
+[profile.release]
+strip = true   # remove symbol names (function names) from the shipped binary
+lto = true     # smaller, faster binary
 
 [dependencies]
 libc = "0.2.191"
