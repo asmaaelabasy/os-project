@@ -1,2 +1,7 @@
+# Only LPM is part of this repository: everything else at the top level stays local.
+/*
+!/.gitignore
+!/lpm/
+
+# Build output
 lpm/target/
-lab/pids.txt
