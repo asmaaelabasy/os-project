@@ -1,6 +1,7 @@
 # LPM architecture
 
 Status of the code on 2026-11-28. Source: every file in `lpm/src` (2833 lines in total, tests included).
+**Partial update 2026-12-03 (commit `aabd7b6`):** only the rows for the four bug fixes (pause safety, same-process re-check, `--once` closed pipe, network rate) carry current line numbers. Everything else still describes the 2026-11-28 code, before the Tabs, Alerts and Help commits.
 Conventions referred to below are in `lab/notes/conventions.md`.
 
 ---
@@ -199,7 +200,7 @@ Rust terms used here:
 | `sudo_accepts` | [main.rs:177](../src/main.rs#L177) | Pipe the password to `sudo -S -p "" -v` | `password: &str` | `io::Result<bool>`. **Ok(true)** accepted, **Ok(false)** refused, **Err** sudo could not be started | — | write errors ignored (sudo already ended; its exit status decides) ([main.rs:185-187](../src/main.rs#L185-L187)); input closed so a second prompt reads end-of-input | `password_box` |
 | `relaunch_as_admin` | [main.rs:195](../src/main.rs#L195) | `sudo -n EXE --admin`, then exit with its code | none | Does not return once the root copy ran: exits with its code (1 if ended by a signal). Otherwise a `String` notice | — | `current_exe` error → notice ([main.rs:196-199](../src/main.rs#L196-L199)); `sudo -n EXE` could not start → notice ([main.rs:200-203](../src/main.rs#L200-L203)); child code ≠ 0 → message on stderr, then exit ([main.rs:204-208](../src/main.rs#L204-L208)) | `main` |
 | `run` | [main.rs:212](../src/main.rs#L212) | The key/refresh loop | terminal, app | `io::Result<()>`; **Err** from draw/poll/read | — (through `App`) | `?` | `main` |
-| `run_once` | [main.rs:246](../src/main.rs#L246) | Text mode | `&Users` | `io::Result<()>`; **Err** if `/proc` cannot be listed | through `collector::load` | `?` | `main` |
+| `run_once` | [main.rs:270](../src/main.rs#L270) | Text mode | `&Users` | `io::Result<()>`; **Err** if `/proc` cannot be listed or stdout fails; **Ok** also when the reader closed the pipe early | through `collector::load` | `?`; `BrokenPipe` from `print_table` → `Ok` ([main.rs:277](../src/main.rs#L277)) | `main` |
 
 ### process.rs
 
@@ -224,7 +225,7 @@ Rust terms used here:
 | `field` | [collector.rs:214](../src/collector.rs#L214) | Field N of `stat` from the part after `)` | `rest`, `n` | `Option<&str>`; **None** for N < 3 or past the end | — | — | `parse_stat` |
 | `effective_uid` | [collector.rs:218](../src/collector.rs#L218) | Second number of the `Uid:` line | `status` | `Option<u32>` | — | — | `read_process` |
 | `vmrss_field` | [collector.rs:224](../src/collector.rs#L224) | Text after `VmRSS:` | `status` | `Option<&str>`; **None** if missing | — | — | `read_process` |
-| `still_running` | [collector.rs:235](../src/collector.rs#L235) | Same PID, same start time, not a zombie? | `pid`, `start_time` | `bool` | `stat` | any read/parse failure → false | `App::tick`, `send_term`, `end_group`, `force` |
+| `still_running` | [collector.rs:235](../src/collector.rs#L235) | Same PID, same start time, not a zombie? | `pid`, `start_time` | `bool` | `stat` | any read/parse failure → false | `App::tick`, `send_term`, `end_group`, `force`, `still_same` |
 | `fresh` | [collector.rs:253](../src/collector.rs#L253) | Re-read state, parent, start time, flags now | `pid` | `Option<Fresh>`; **None** gone/unreadable | `stat` | → None | `safety::assess` |
 
 ### system.rs
@@ -263,7 +264,7 @@ Rust terms used here:
 | `SortBy::next` | [app.rs:33](../src/app.rs#L33) | Next sort column (cycle of 5) | `self` | `SortBy` | — | — | `key_normal` (`s`) |
 | `SortBy::default_descending` | [app.rs:44](../src/app.rs#L44) | Usage columns highest first | `self` | `bool` | — | — | `key_normal` |
 | `App::new` | [app.rs:107](../src/app.rs#L107) | Two readings, initial state | `Users` | `io::Result<App>`; **Err** `/proc` unreadable | `collector::load` ×2, `system::load` | `?` | `main` |
-| `App::refresh` | [app.rs:137](../src/app.rs#L137) | New reading, keep selection | `&mut self` | — | `load` | **Err** → `refresh_error` text, old data kept ([app.rs:147-150](../src/app.rs#L147-L150)) | `run` |
+| `App::refresh` | [app.rs:210](../src/app.rs#L210) | New reading, keep selection; network rate = bytes ÷ time since the last system reading (`system_at`, [app.rs:213-214](../src/app.rs#L213-L214)) | `&mut self` | — | `load` | **Err** → `refresh_error` text, old data kept ([app.rs:147-150](../src/app.rs#L147-L150)) | `run` |
 | `App::tick` | [app.rs:156](../src/app.rs#L156) | In `Waiting`: all ended? grace over? | `&mut self` | `bool` "redraw" | `still_running` | after `GRACE`: not forced → `ConfirmForce`; forced → "probably state D" ([app.rs:174-183](../src/app.rs#L174-L183)) | `run` |
 | `App::on_key` | [app.rs:189](../src/app.rs#L189) | Dispatch by `Mode` | `KeyCode` | — | — | — | `run` |
 | `key_normal` | [app.rs:202](../src/app.rs#L202) | `q / Esc s S t k p + = - ↑ ↓ PgUp PgDn Home End` | key | — | — | — | `on_key` |
@@ -279,9 +280,10 @@ Rust terms used here:
 | `force` | [app.rs:485](../src/app.rs#L485) | SIGKILL all still alive | targets | — | `still_running` | per-target error → message | `key_waiting`, `key_confirm_force` |
 | `cancel` | [app.rs:504](../src/app.rs#L504) | Back to Normal, "nothing was sent" | — | — | — | — | box keys |
 | `stop_service` | [app.rs:510](../src/app.rs#L510) | Ask systemd to stop the unit | `Service` | — | — | **Err** → "✗ Could not stop …" | `key_confirm_end` |
-| `pause_or_resume` | [app.rs:519](../src/app.rs#L519) | SIGSTOP or SIGCONT | `&Target` | — | — | error → message | `key_normal`, `key_confirm_end` |
+| `pause_or_resume` | [app.rs:771](../src/app.rs#L771) | SIGSTOP or SIGCONT, after `still_same`; pausing also passes `safety::assess` | `&Target` | — | `stat` (via `still_same`, `safety::assess`) | changed/ended → "nothing was sent"; pausing: `Block` → its message, needs "yes" → "is protected… Press k to see why"; resuming is never blocked; signal error → message | `key_normal`, `key_confirm_end` |
 | `ask_renice` | [app.rs:528](../src/app.rs#L528) | `+`/`-`: limits, permission, confirm if one-way | `delta` | — | — | at limit → nothing; not mine → refusal; lowering nice as non-root → refusal ([app.rs:538-542](../src/app.rs#L538-L542)) | `key_normal` |
-| `apply_renice` | [app.rs:550](../src/app.rs#L550) | `setpriority` | target, nice | — | — | error → message | `ask_renice`, `key_confirm_renice` |
+| `apply_renice` | [app.rs:834](../src/app.rs#L834) | `setpriority`, after `still_same` | target, nice | — | `stat` (via `still_same`) | changed/ended → "nothing was sent"; error → message | `ask_renice`, `key_confirm_renice` |
+| `still_same` | [app.rs:849](../src/app.rs#L849) | Is the target still the same process (PID + start time)? | `&Target` | `bool`; **false** also sets "changed or ended: nothing was sent" and asks for a refresh | `stat` (via `still_running`) | unreadable counts as ended | `pause_or_resume`, `apply_renice` |
 | `refresh_soon` | [app.rs:558](../src/app.rs#L558) | Make the next loop pass refresh | — | — | — | `checked_sub` None → unchanged | after actions |
 | `selected_process` | [app.rs:566](../src/app.rs#L566) | Highlighted process | — | `Option<&Process>`; **None** if empty | — | — | `selected_target`, `move_to` |
 | `target_of` | [app.rs:572](../src/app.rs#L572) | `Process` → `Target` | `&Process` | `Target` | — | — | several |
@@ -348,7 +350,7 @@ Rust terms used here:
 
 | Function | File:line | Purpose | Inputs | Output | Called by |
 |---|---|---|---|---|---|
-| `print_table` | [ui.rs:18](../src/ui.rs#L18) | `--once` table, busiest first, summary, problems | snapshot, users | stdout | `run_once` |
+| `print_table` | [ui.rs:30](../src/ui.rs#L30) | `--once` table, busiest first, summary, problems | snapshot, users | `io::Result<()>`; **Err** = a write to stdout failed (e.g. closed pipe), returned instead of the panic `println!` would cause | `run_once` |
 | `draw` | [ui.rs:53](../src/ui.rs#L53) | Header (with ` ⚠ ROOT` as root, [ui.rs:69](../src/ui.rs#L69)), table, status line ([ui.rs:153](../src/ui.rs#L153)), key hints ([ui.rs:178](../src/ui.rs#L178)), box | frame, app | screen | `run` |
 | `popup_text` | [ui.rs:189](../src/ui.rs#L189) | Title and lines of the current box | app | `Option<(String, Vec<String>)>`; **None** = no box | `draw` |
 | `draw_start` | [ui.rs:262](../src/ui.rs#L262) | Start screen box | frame | screen | `start_screen_keys` |
@@ -583,12 +585,17 @@ Read from the real machine on 2026-11-28.
 | Family member that safety blocks (gone, zombie, LPM itself…) | (checked before) | Gone / skipped | that member is left out; the rest are ended | [app.rs:447](../src/app.rs#L447) |
 | Family member that needs "yes" (protected) | (checked before) | Refusal | `protected_family` sentence, nothing sent to anyone | [app.rs:448](../src/app.rs#L448), [app.rs:452-456](../src/app.rs#L452-L456) |
 | Process changed/ended while the box was open | start time differs | Gone | "nothing was sent" | [app.rs:413-419](../src/app.rs#L413-L419) |
+| Process changed/ended before pause, resume or priority change | start time differs, or `stat` unreadable | Gone | "changed or ended: nothing was sent", refresh soon | [app.rs:849-859](../src/app.rs#L849-L859) |
+| Pausing a process that safety blocks (LPM itself, zombie, gone) | (checked before) | Refusal | safety's message, nothing sent | [app.rs:778-782](../src/app.rs#L778-L782) |
+| Pausing a protected process (LPM's shell/terminal, PID 1, kernel thread, system process) | (checked before) | Refusal | "is protected… Press k to see why", nothing sent | [app.rs:783-791](../src/app.rs#L783-L791) |
 | `kill` / `setpriority` fails | 1 EPERM, 13 EACCES, 3 ESRCH, other | Unexpected | sentence via `explain_error` | [actions.rs:60-72](../src/actions.rs#L60-L72) |
 | Still there 5 s after SIGTERM | — | — | `ConfirmForce` | [app.rs:181-183](../src/app.rs#L181-L183) |
 | Still there 5 s after SIGKILL | — | — | "probably waiting for the disk (state D)" | [app.rs:175-180](../src/app.rs#L175-L180) |
 | `fd/` unreadable | any | Unexpected (shown) | warning "Can't check its open files…" | [consequences.rs:50-53](../src/consequences.rs#L50-L53) |
 | `systemctl show` fails | exit ≠ 0 | Field missing | no Restart= detail in the warning | [consequences.rs:113-117](../src/consequences.rs#L113-L117) |
 | `systemctl stop` fails | exit ≠ 0 | Unexpected | "Stopping X needs administrator rights" | [consequences.rs:143-147](../src/consequences.rs#L143-L147) |
+| `--once` output into a pipe the reader closed (`lpm --once \| head`) | 32 EPIPE / `BrokenPipe` | Normal end | stop printing, exit 0 (before: panic, exit 101) | [ui.rs:30](../src/ui.rs#L30), [main.rs:277](../src/main.rs#L277) |
+| `--once` other write error | other `io::Error` | Fatal | returned to `main`, Rust prints `Error: …` | [main.rs:278](../src/main.rs#L278) |
 
 ### Match with `lab/notes/conventions.md`
 
@@ -670,6 +677,8 @@ Reported, not fixed.
 16. **The key-hint line does not change with the session's rights** ([ui.rs:178](../src/ui.rs#L178)); as a normal user, `k` on someone else's process is listed but always refused.
 17. **`timestamp_timeout=0` breaks the relaunch.** If sudo is set to remember nothing, `sudo -S -v` accepts the password but `sudo -n EXE --admin` then needs it again and fails. The user sees "LPM (administrator) ended with an error (code 1)" after typing the right password ([main.rs:200](../src/main.rs#L200)).
 18. **Failed attempts count like any sudo failure.** sudo and PAM log them, and on systems with `pam_faillock` three wrong passwords may lock the account for a while.
+19. **Graph points are not always 2 s apart.** After an action, `refresh_soon` makes the next refresh come early ([app.rs:861](../src/app.rs#L861)), but each graph point is still counted as 2 s, so "last N min" is approximate. The network RATE itself is correct since 2026-12-03 ([app.rs:213](../src/app.rs#L213)).
+20. **`hidepid` would fool the re-checks.** `still_running` treats an unreadable `stat` as ended ([collector.rs:265](../src/collector.rs#L265)), so with `/proc` mounted `hidepid` a running process would be reported as closed or changed.
 
 ---
 
