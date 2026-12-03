@@ -52,7 +52,20 @@ fn listening_ports_are_matched_by_inode() {
                2: 0100007F:9C40 0100007F:1F90 01 00000000:00000000 00:00000000 00000000  1000        0 123457 1 0 100 0 0 10 0\n";
     let mine: HashSet<u64> = [123456, 123457].into_iter().collect();
     // 123456 listens on 0x1F90 = 8080 → ours. 999999 listens but isn't ours. 123457 is ours but not LISTEN (01).
-    assert_eq!(parse_listening(tcp, &mine), vec![8080]);
+    assert_eq!(parse_listening(tcp, &mine, TCP_LISTEN), vec![8080]);
+}
+
+#[test]
+fn udp_ports_are_the_unconnected_sockets() {
+    let udp = "   sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode ref pointer drops\n\
+               0: 00000000:0035 00000000:0000 07 00000000:00000000 00:00000000 00000000     0        0 222 2 0 0\n\
+               1: 0100007F:A1B2 08080808:0035 01 00000000:00000000 00:00000000 00000000  1000        0 223 2 0 0\n\
+               2: 00000000:0000 00000000:0000 07 00000000:00000000 00:00000000 00000000  1000        0 224 2 0 0\n";
+    let mine: HashSet<u64> = [222, 223, 224].into_iter().collect();
+    // 222 waits on 0x35 = 53 → reported. 223 is connected (01): a client. 224 has no port yet.
+    assert_eq!(parse_listening(udp, &mine, UDP_UNCONNECTED), vec![53]);
+    // The same table read as TCP finds nothing: the state must match.
+    assert!(parse_listening(udp, &mine, TCP_LISTEN).is_empty());
 }
 
 #[test]

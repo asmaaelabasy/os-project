@@ -142,6 +142,7 @@ pub struct App {
     pub sort_by: SortBy,
     pub descending: bool,
     pub filter: String,
+    pub group: Option<String>, // Groups → Enter: only processes with exactly this name
     pub tree: bool,
     pub mode: Mode,
     pub message: Option<String>,
@@ -183,6 +184,7 @@ impl App {
             sort_by: SortBy::Cpu,
             descending: true,
             filter: String::new(),
+            group: None,
             tree: false,
             mode: Mode::Normal,
             message: None,
@@ -309,11 +311,14 @@ impl App {
             KeyCode::Up => self.group_table.select(Some(current.saturating_sub(1))),
             KeyCode::Enter => {
                 if let Some(g) = groups.get(current) {
-                    self.filter = g.name.clone();
+                    self.group = Some(g.name.clone());
+                    self.filter.clear();
                     self.view = View::Processes;
                     self.message = Some(format!(
-                        " Showing processes matching \"{}\" ({} in the group) · Esc = all",
-                        g.name, g.count
+                        " Showing the {} \"{}\" process{} · / filter inside · Esc = all",
+                        g.count,
+                        g.name,
+                        if g.count == 1 { "" } else { "es" }
                     ));
                     self.reorder();
                     self.move_to(0);
@@ -333,12 +338,14 @@ impl App {
             KeyCode::Enter => {
                 if let Some(pid) = self.alerts.get(current).and_then(|a| a.pid) {
                     self.view = View::Processes;
-                    self.filter.clear(); // make sure a filter doesn't hide it
+                    self.filter.clear(); // make sure a filter or group doesn't hide it
+                    self.group = None;
                     self.reorder();
-                    self.select_pid(pid);
-                    self.message = Some(format!(
-                        " Showing PID {pid} from the alert · k to act on it"
-                    ));
+                    self.message = Some(if self.select_pid(pid) {
+                        format!(" Showing PID {pid} from the alert · k to act on it")
+                    } else {
+                        format!(" ✗ PID {pid} has ended since the alert")
+                    });
                 }
             }
             _ => {}
@@ -426,6 +433,7 @@ impl App {
             KeyCode::Char('/') => self.mode = Mode::Filtering,
             KeyCode::Esc => {
                 self.filter.clear();
+                self.group = None;
                 self.message = None;
                 self.reorder();
             }
@@ -900,14 +908,16 @@ impl App {
     fn order_rows(&mut self) {
         let procs = &self.snapshot.processes;
         let filter = self.filter.to_lowercase();
+        let group = self.group.as_deref();
+        let shown = |p: &Process| in_group(p, group) && matches(p, &filter);
         if self.tree {
-            let rows = tree::tree_rows(procs, &|p: &Process| matches(p, &filter));
+            let rows = tree::tree_rows(procs, &shown);
             self.prefixes = rows.iter().map(|(_, pre)| pre.clone()).collect();
             self.rows = rows.into_iter().map(|(i, _)| i).collect();
             return;
         }
         let mut rows: Vec<usize> = (0..procs.len())
-            .filter(|&i| matches(&procs[i], &filter))
+            .filter(|&i| shown(&procs[i]))
             .collect();
         rows.sort_by(|&a, &b| {
             let order = compare(&procs[a], &procs[b], self.sort_by);
@@ -959,13 +969,18 @@ impl App {
         }
     }
 
-    fn select_pid(&mut self, pid: i32) {
-        if let Some(row) = self
+    // Highlights a PID. false = it isn't in the shown rows (ended, or hidden).
+    fn select_pid(&mut self, pid: i32) -> bool {
+        match self
             .rows
             .iter()
             .position(|&i| self.snapshot.processes[i].pid == pid)
         {
-            self.move_to(row);
+            Some(row) => {
+                self.move_to(row);
+                true
+            }
+            None => false,
         }
     }
 }
@@ -1008,6 +1023,11 @@ fn push_point(history: &mut VecDeque<u64>, value: u64) {
     }
     history.push_back(value);
 }
+/// Exact program name, not a substring: the "sh" group never shows bash or ssh.
+fn in_group(p: &Process, group: Option<&str>) -> bool {
+    group.is_none_or(|g| p.name == g)
+}
+
 fn matches(p: &Process, filter: &str) -> bool {
     filter.is_empty()
         || p.name.to_lowercase().contains(filter)

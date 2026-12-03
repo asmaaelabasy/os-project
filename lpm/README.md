@@ -20,5 +20,9 @@ The two launchers run `/usr/local/bin/lpm`, so install the program there first. 
 | `lpm --user` | Normal user: you can act only on your own processes |
 | `lpm --admin` | Administrator: asks for your password once, then can act on any process |
 | `lpm --once` | Prints one table and exits |
+| `lpm --help` | Lists these options (`-h`) |
+| `lpm --version` | Shows the version (`-V`) |
+
+An unknown option, or `--admin` together with `--user`, is refused with exit code 2.
 
 The choice holds for the whole session. To switch, quit and start LPM again.

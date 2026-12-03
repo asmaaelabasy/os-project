@@ -6,6 +6,9 @@ use std::fs;
 use std::process::Command;
 
 const MAX_FILES_SHOWN: usize = 5;
+/// Socket states in /proc/net/*: a TCP server waits in LISTEN; a UDP server stays "not connected".
+const TCP_LISTEN: &str = "0A";
+const UDP_UNCONNECTED: &str = "07";
 
 /// A systemd service that a process belongs to.
 #[derive(Debug, Clone, PartialEq)]
@@ -56,12 +59,18 @@ pub fn assess(pid: i32, owner: &str) -> Findings {
                 .iter()
                 .filter_map(|f| socket_inode(&f.target))
                 .collect();
-            let ports = listening_ports(&inodes);
-            if !ports.is_empty() {
-                let list: Vec<String> = ports.iter().map(|p| p.to_string()).collect();
+            let tcp = ports_of(&inodes, ["/proc/net/tcp", "/proc/net/tcp6"], TCP_LISTEN);
+            if !tcp.is_empty() {
                 warnings.push(format!(
                     "⚠ It's listening on port {} (TCP): programs connected to it will lose their connection.",
-                    list.join(", ")
+                    port_list(&tcp)
+                ));
+            }
+            let udp = ports_of(&inodes, ["/proc/net/udp", "/proc/net/udp6"], UDP_UNCONNECTED);
+            if !udp.is_empty() {
+                warnings.push(format!(
+                    "⚠ It's receiving on UDP port {}: programs sending to it will get no answer.",
+                    port_list(&udp)
                 ));
             }
 
@@ -238,28 +247,35 @@ fn socket_inode(target: &str) -> Option<u64> {
         .ok()
 }
 
-/// The TCP ports this process listens on: its socket inodes, matched in /proc/net/tcp and tcp6.
-fn listening_ports(inodes: &HashSet<u64>) -> Vec<u16> {
+/// The ports where this process waits for others: its socket inodes, matched in two /proc/net
+/// tables (IPv4 and IPv6) in the given state.
+fn ports_of(inodes: &HashSet<u64>, files: [&str; 2], state: &str) -> Vec<u16> {
     if inodes.is_empty() {
         return Vec::new();
     }
     let mut ports = Vec::new();
-    for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
+    for file in files {
         let text = fs::read_to_string(file).unwrap_or_default();
-        ports.extend(parse_listening(&text, inodes));
+        ports.extend(parse_listening(&text, inodes, state));
     }
     ports.sort_unstable();
     ports.dedup();
     ports
 }
 
-/// One line per socket: column 1 = local address:port (hex), column 3 = state (0A = LISTEN), column 9 = inode.
-fn parse_listening(text: &str, inodes: &HashSet<u64>) -> Vec<u16> {
+fn port_list(ports: &[u16]) -> String {
+    let list: Vec<String> = ports.iter().map(|p| p.to_string()).collect();
+    list.join(", ")
+}
+
+/// One line per socket: column 1 = local address:port (hex), column 3 = state, column 9 = inode.
+/// Same layout for tcp, tcp6, udp and udp6. Port 0 = not bound to a port yet: skipped.
+fn parse_listening(text: &str, inodes: &HashSet<u64>, state: &str) -> Vec<u16> {
     text.lines()
         .skip(1) // the header line
         .filter_map(|line| {
             let cols: Vec<&str> = line.split_whitespace().collect();
-            if *cols.get(3)? != "0A" {
+            if *cols.get(3)? != state {
                 return None;
             }
             let inode: u64 = cols.get(9)?.parse().ok()?;
@@ -267,7 +283,7 @@ fn parse_listening(text: &str, inodes: &HashSet<u64>) -> Vec<u16> {
                 return None;
             }
             let port_hex = cols.get(1)?.rsplit(':').next()?;
-            u16::from_str_radix(port_hex, 16).ok()
+            u16::from_str_radix(port_hex, 16).ok().filter(|&port| port != 0)
         })
         .collect()
 }

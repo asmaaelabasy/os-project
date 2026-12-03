@@ -76,3 +76,14 @@ fn protected_family_names_every_member() {
         " ✗ This family contains protected processes (sshd, bash): end them one by one"
     );
 }
+
+#[test]
+fn group_is_the_exact_program_name() {
+    let sh = proc(10, "sh", "sh -c true", 0.0);
+    let bash = proc(11, "bash", "-bash", 0.0);
+    let ssh = proc(12, "ssh", "ssh host", 0.0);
+    assert!(in_group(&sh, Some("sh")));
+    assert!(!in_group(&bash, Some("sh"))); // "sh" is inside "bash", but it's another program
+    assert!(!in_group(&ssh, Some("sh")));
+    assert!(in_group(&bash, None)); // no group: everything is shown
+}

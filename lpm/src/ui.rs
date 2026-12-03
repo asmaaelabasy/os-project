@@ -135,10 +135,10 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         format!(" Filter: {}█   (Enter keep · Esc clear)", app.filter)
     } else if let Some(msg) = &app.message {
         msg.clone()
-    } else if !app.filter.is_empty() {
+    } else if !app.filter.is_empty() || app.group.is_some() {
         format!(
-            " Filter: \"{}\" · {} of {} shown · / edit · Esc clear",
-            app.filter,
+            " Showing {} · {} of {} · / edit filter · Esc show all",
+            shown_label(app),
             app.rows.len(),
             app.snapshot.processes.len()
         )
@@ -687,12 +687,14 @@ fn draw_processes(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         format!("sorted by {} {arrow}", sort_label(app.sort_by))
     };
-    let filter = if app.filter.is_empty() {
-        String::new()
-    } else {
-        format!(" · filter \"{}\"", app.filter)
-    };
-    let table_title = format!(" Processes · {} shown · {view}{filter} ", app.rows.len());
+    let table_title = format!(
+        " Processes · {} shown · {view}{} ",
+        app.rows.len(),
+        match shown_label(app).as_str() {
+            "" => String::new(),
+            label => format!(" · {label}"),
+        }
+    );
 
     let table = Table::new(rows, widths)
         .header(titles)
@@ -917,6 +919,18 @@ fn draw_alerts(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 // ---- Small helpers for the views ----
+
+/// What limits the list: "group \"sh\" · filter \"x\"", or "" when everything is shown.
+fn shown_label(app: &App) -> String {
+    let mut parts = Vec::new();
+    if let Some(g) = &app.group {
+        parts.push(format!("group \"{g}\""));
+    }
+    if !app.filter.is_empty() {
+        parts.push(format!("filter \"{}\"", app.filter));
+    }
+    parts.join(" · ")
+}
 
 /// The newest points that fit the width (a Sparkline draws from the left).
 fn last(history: &VecDeque<u64>, width: u16) -> Vec<u64> {

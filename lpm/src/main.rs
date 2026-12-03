@@ -1,5 +1,6 @@
 mod actions;
 mod app;
+mod cli;
 mod collector;
 mod consequences;
 mod process;
@@ -15,20 +16,46 @@ use std::io::Write;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use cli::Launch;
+
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 
 fn main() -> std::io::Result<()> {
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    let launch = match cli::parse_args(&args) {
+        Ok(launch) => launch,
+        Err(msg) => {
+            eprintln!("lpm: {msg}. Try 'lpm --help'.");
+            std::process::exit(2); // 2 = wrong command line
+        }
+    };
+    // `let _`: a closed pipe (lpm --help | head) is not an error worth reporting.
+    match launch {
+        Launch::Help => {
+            let _ = writeln!(std::io::stdout(), "{}", cli::USAGE);
+            return Ok(());
+        }
+        Launch::Version => {
+            let _ = writeln!(std::io::stdout(), "lpm {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        _ => {}
+    }
+
     let users = users::Users::load(); // read /etc/passwd once
 
     // Text mode: `lpm --once` prints one table and exits (scripts, benchmarks, screen readers).
-    if std::env::args().any(|arg| arg == "--once") {
+    if launch == Launch::Once {
         return run_once(&users);
     }
 
     // Rights are decided HERE, once: as root for the whole session, or as a normal user.
     let mut notice = None;
-    if actions::my_uid() != 0 && !has_flag("--user") {
-        match choose_rights(!has_flag("--admin"))? {
+    if actions::my_uid() != 0 && launch != Launch::User {
+        match choose_rights(launch == Launch::Ask)? {
             Start::Quit => return Ok(()),
             Start::User(why) => notice = why,
             Start::Admin => notice = Some(relaunch_as_admin()), // returns only if that failed
@@ -41,10 +68,6 @@ fn main() -> std::io::Result<()> {
     let result = run(&mut terminal, &mut app);
     ratatui::restore(); // always give the terminal back
     result
-}
-
-fn has_flag(flag: &str) -> bool {
-    std::env::args().any(|arg| arg == flag)
 }
 
 const FALLBACK: &str = "running as a normal user";
