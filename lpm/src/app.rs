@@ -130,6 +130,7 @@ impl View {
 pub struct App {
     pub snapshot: Snapshot,
     pub system: SystemInfo,
+    system_at: Instant, // when `system` was read (for the network rate)
     pub rows: Vec<usize>,      // display order: indexes into snapshot.processes
     pub prefixes: Vec<String>, // tree lines for each row ("" in list view)
     pub table: TableState,
@@ -165,6 +166,7 @@ impl App {
 
         let mut snapshot = collector::load()?;
         let system_now = system::load();
+        let system_at = Instant::now();
 
         collector::calculate_cpu(&first, &mut snapshot);
         let cpu_percent = system::cpu_usage(&first_sys, &system_now);
@@ -185,6 +187,7 @@ impl App {
             mode: Mode::Normal,
             message: None,
             system: system_now,
+            system_at,
             cpu_percent,
             view: View::Processes,
             group_table: TableState::default().with_selected(Some(0)),
@@ -206,7 +209,9 @@ impl App {
     /// New reading of /proc; keeps the highlight on the same process.
     pub fn refresh(&mut self) {
         let system_now = system::load();
-        let elapsed = self.last_refresh.elapsed().as_secs_f64().max(0.001);
+        // Time since the LAST READING: last_refresh is moved back by refresh_soon(), so it can't be used here.
+        let elapsed = self.system_at.elapsed().as_secs_f64().max(0.001);
+        self.system_at = Instant::now();
         self.cpu_percent = system::cpu_usage(&self.system, &system_now);
         self.net_rate = (
             (system_now
@@ -764,6 +769,29 @@ impl App {
     }
 
     fn pause_or_resume(&mut self, t: &Target) {
+        if !self.still_same(t) {
+            return;
+        }
+        // Pausing gets the same safety check as ending (LPM itself, its shell, system processes).
+        // Resuming is always allowed: it is how a paused process is rescued.
+        if !t.paused {
+            match safety::assess(t, &self.snapshot) {
+                Verdict::Block { message, .. } => {
+                    self.message = Some(format!(" ✗ {message}"));
+                    return;
+                }
+                Verdict::Allow {
+                    needs_yes: true, ..
+                } => {
+                    self.message = Some(format!(
+                        " ✗ {} ({}) is protected: pausing it could freeze this terminal or the system. Press k to see why",
+                        t.name, t.pid
+                    ));
+                    return;
+                }
+                Verdict::Allow { .. } => {}
+            }
+        }
         let (signal, verb) = if t.paused {
             (Signal::Cont, "Resumed")
         } else {
@@ -804,6 +832,9 @@ impl App {
     }
 
     fn apply_renice(&mut self, t: &Target, new_nice: i64) {
+        if !self.still_same(t) {
+            return;
+        }
         self.message = Some(match actions::set_nice(t.pid, new_nice as i32) {
             Ok(()) => format!(
                 " ✓ {} ({}) priority: nice {} → {new_nice}",
@@ -812,6 +843,19 @@ impl App {
             Err(e) => format!(" ✗ {e}"),
         });
         self.refresh_soon();
+    }
+
+    // Is t still the same process (PID + start time)? If not, says so and nothing is sent.
+    fn still_same(&mut self, t: &Target) -> bool {
+        if collector::still_running(t.pid, t.start_time) {
+            return true;
+        }
+        self.message = Some(format!(
+            " ✗ {} ({}) changed or ended: nothing was sent",
+            t.name, t.pid
+        ));
+        self.refresh_soon();
+        false
     }
 
     fn refresh_soon(&mut self) {

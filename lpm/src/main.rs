@@ -272,6 +272,9 @@ fn run_once(users: &users::Users) -> std::io::Result<()> {
     std::thread::sleep(Duration::from_secs(1));
     let mut second = collector::load()?;
     collector::calculate_cpu(&first, &mut second);
-    ui::print_table(&second, users);
-    Ok(())
+    match ui::print_table(&second, users) {
+        // The reader stopped early (e.g. `lpm --once | head`): a normal end, not an error.
+        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
+        result => result,
+    }
 }

@@ -17,6 +17,7 @@ use ratatui::widgets::{
 };
 
 use std::collections::VecDeque;
+use std::io::Write;
 
 use crate::alerts::Level;
 use crate::app::View;
@@ -25,17 +26,21 @@ const USER_WIDTH: usize = 9;
 const FAMILY_SHOWN: usize = 12; // longest family list inside the End box
 
 // Prints one scan as a table, busiest first, followed by a summary.
-pub fn print_table(snapshot: &Snapshot, users: &Users) {
+// Returns write errors (e.g. a closed pipe in `lpm --once | head`) instead of panicking like println!.
+pub fn print_table(snapshot: &Snapshot, users: &Users) -> std::io::Result<()> {
+    let mut out = std::io::stdout().lock();
     let ticks_per_sec = collector::ticks_per_second();
     let mut rows: Vec<&Process> = snapshot.processes.iter().collect();
     rows.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));
 
-    println!(
+    writeln!(
+        out,
         "{:>7} {:<9} {:>3} {:>3} {:<9} {:>5} {:>9} {:>10}  {}",
         "PID", "USER", "PRI", "NI", "STATE", "CPU%", "RES(KB)", "TIME+", "COMMAND"
-    );
+    )?;
     for p in rows {
-        println!(
+        writeln!(
+            out,
             "{:>7} {:<9} {:>3} {:>3} {:<9} {:>5.1} {:>9} {:>10}  {}",
             p.pid,
             fit(&users.name(p.uid), USER_WIDTH),
@@ -46,17 +51,19 @@ pub fn print_table(snapshot: &Snapshot, users: &Users) {
             p.rss_kb,
             cpu_time(p.cpu_ticks, ticks_per_sec),
             p.command
-        );
+        )?;
     }
-    println!(
+    writeln!(
+        out,
         "{} processes ({} unreadable, {} vanished during scan)",
         snapshot.processes.len(),
         snapshot.problems.len(),
         snapshot.vanished
-    );
+    )?;
     for problem in &snapshot.problems {
-        println!("  ! {problem}");
+        writeln!(out, "  ! {problem}")?;
     }
+    Ok(())
 }
 
 // Draws the whole interactive screen: System Info panel, process table, status line and keys.
