@@ -13,11 +13,11 @@ pub struct CpuTimes {
 pub struct SystemInfo {
     pub mem_total_kb: u64,
     pub mem_available_kb: u64,
-    pub swap_total_kb: u64, // 
-    pub swap_free_kb: u64,  // 
+    pub swap_total_kb: u64, //
+    pub swap_free_kb: u64,  //
     pub load: [f64; 3],
     pub uptime_secs: f64,
-    pub cpus: Vec<CpuTimes>, // : one entry per core, in order
+    pub cpus: Vec<CpuTimes>,          // : one entry per core, in order
     pub mem_cached_kb: u64,           // Cached + Buffers (given back when programs need memory)
     pub net_rx_bytes: u64,            // bytes received, all interfaces except "lo"
     pub net_tx_bytes: u64,            // bytes sent
@@ -40,7 +40,7 @@ impl SystemInfo {
 pub fn load() -> SystemInfo {
     let mut info = SystemInfo::default();
     if let Ok(text) = fs::read_to_string("/proc/meminfo") {
-                info.mem_cached_kb =
+        info.mem_cached_kb =
             meminfo_kb(&text, "Cached:").unwrap_or(0) + meminfo_kb(&text, "Buffers:").unwrap_or(0);
         info.mem_total_kb = meminfo_kb(&text, "MemTotal:").unwrap_or(0);
         info.mem_available_kb = meminfo_kb(&text, "MemAvailable:").unwrap_or(0);
@@ -56,12 +56,15 @@ pub fn load() -> SystemInfo {
     if let Ok(text) = fs::read_to_string("/proc/stat") {
         info.cpus = parse_cpu_lines(&text);
     }
-        if let Ok(text) = fs::read_to_string("/proc/net/dev") {
+    if let Ok(text) = fs::read_to_string("/proc/net/dev") {
         (info.net_rx_bytes, info.net_tx_bytes) = parse_net_dev(&text);
     }
-    info.pressure_cpu = fs::read_to_string("/proc/pressure/cpu").ok().and_then(|t| parse_pressure(&t));
-    info.pressure_memory =
-        fs::read_to_string("/proc/pressure/memory").ok().and_then(|t| parse_pressure(&t));
+    info.pressure_cpu = fs::read_to_string("/proc/pressure/cpu")
+        .ok()
+        .and_then(|t| parse_pressure(&t));
+    info.pressure_memory = fs::read_to_string("/proc/pressure/memory")
+        .ok()
+        .and_then(|t| parse_pressure(&t));
     info
 }
 
@@ -132,7 +135,11 @@ pub fn cpu_usage(before: &SystemInfo, after: &SystemInfo) -> Vec<f64> {
 }
 /// A part of a total, as a percentage (0 if the total is unknown).
 pub fn percent(part: u64, total: u64) -> f64 {
-    if total == 0 { 0.0 } else { part as f64 / total as f64 * 100.0 }
+    if total == 0 {
+        0.0
+    } else {
+        part as f64 / total as f64 * 100.0
+    }
 }
 
 // /proc/net/dev: 2 header lines, then "  eth0: <8 receive numbers> <8 transmit numbers>".
@@ -140,11 +147,16 @@ pub fn percent(part: u64, total: u64) -> f64 {
 fn parse_net_dev(text: &str) -> (u64, u64) {
     let (mut rx, mut tx) = (0, 0);
     for line in text.lines().skip(2) {
-        let Some((name, data)) = line.split_once(':') else { continue };
+        let Some((name, data)) = line.split_once(':') else {
+            continue;
+        };
         if name.trim() == "lo" {
             continue;
         }
-        let n: Vec<u64> = data.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+        let n: Vec<u64> = data
+            .split_whitespace()
+            .filter_map(|v| v.parse().ok())
+            .collect();
         if n.len() >= 9 {
             rx += n[0];
             tx += n[8];
@@ -156,7 +168,10 @@ fn parse_net_dev(text: &str) -> (u64, u64) {
 // "some avg10=1.23 avg60=0.50 avg300=0.10 total=…" → 1.23
 fn parse_pressure(text: &str) -> Option<f64> {
     let line = text.lines().find(|l| l.starts_with("some"))?;
-    line.split_whitespace().find_map(|w| w.strip_prefix("avg10="))?.parse().ok()
+    line.split_whitespace()
+        .find_map(|w| w.strip_prefix("avg10="))?
+        .parse()
+        .ok()
 }
 #[cfg(test)]
 mod tests;

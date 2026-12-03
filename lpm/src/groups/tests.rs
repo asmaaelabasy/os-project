@@ -20,8 +20,20 @@ fn proc(name: &str, cpu: f64, rss_kb: u64) -> Process {
 
 #[test]
 fn processes_are_summed_per_program_busiest_first() {
-    let procs = vec![proc("python3", 1.0, 100), proc("yes", 99.0, 10), proc("python3", 2.0, 200)];
+    let procs = vec![
+        proc("python3", 1.0, 100),
+        proc("yes", 99.0, 10),
+        proc("python3", 2.0, 200),
+    ];
     let groups = by_name(&procs);
     assert_eq!(groups[0].name, "yes");
-    assert_eq!(groups[1], Group { name: "python3".into(), count: 2, cpu: 3.0, rss_kb: 300 });
+    assert_eq!(
+        groups[1],
+        Group {
+            name: "python3".into(),
+            count: 2,
+            cpu: 3.0,
+            rss_kb: 300
+        }
+    );
 }

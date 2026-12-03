@@ -1,22 +1,22 @@
 // The state of the interactive screen: data, selection, sorting, filter, tree view,
 // and which "mode" we are in. Rights are decided at launch: LPM runs either as root or not.
 use std::cmp::Ordering;
-use std::time::{Duration, Instant};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use ratatui::crossterm::event::KeyCode;
 use ratatui::widgets::TableState;
 
 use crate::actions::{self, Signal};
+use crate::alerts::{self, Alert};
 use crate::collector::{self, Snapshot};
 use crate::consequences::{self, Service};
+use crate::groups;
 use crate::process::{ProcState, Process};
 use crate::safety::{self, Verdict};
 use crate::system::{self, SystemInfo};
 use crate::tree;
 use crate::users::Users;
-use crate::alerts::{self, Alert};
-use crate::groups;
 pub const REFRESH_EVERY: Duration = Duration::from_secs(2);
 pub const GRACE: Duration = Duration::from_secs(5); // how long a polite SIGTERM may take
 const PAGE: i64 = 10; // rows moved by PageUp / PageDown
@@ -76,6 +76,7 @@ pub struct EndBox {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Mode {
     Normal,
+    Help, // the help box (h / F1)
     Filtering,
     ConfirmEnd(EndBox),
     /// Signals sent; waiting for ALL of these to end (one process, or a whole family).
@@ -104,7 +105,12 @@ pub enum View {
 }
 
 impl View {
-    const ALL: [View; 4] = [View::Processes, View::Groups, View::Performance, View::Alerts];
+    const ALL: [View; 4] = [
+        View::Processes,
+        View::Groups,
+        View::Performance,
+        View::Alerts,
+    ];
 
     pub fn index(self) -> usize {
         Self::ALL.iter().position(|&v| v == self).unwrap_or(0)
@@ -140,13 +146,13 @@ pub struct App {
     pub message: Option<String>,
     pub cpu_percent: Vec<f64>, // per-core CPU % (for the header)
     pub view: View,
-    pub group_table: TableState,              // selection in the Groups view
-    pub alert_table: TableState,              // selection in the Alerts view
-    pub cpu_history: VecDeque<u64>,           // average CPU %, one point per refresh
-    pub mem_history: VecDeque<u64>,           // memory in use %
-    pub rx_history: VecDeque<u64>,            // bytes/s received
-    pub tx_history: VecDeque<u64>,            // bytes/s sent
-    pub net_rate: (u64, u64),                 // current (received, sent) bytes/s
+    pub group_table: TableState,    // selection in the Groups view
+    pub alert_table: TableState,    // selection in the Alerts view
+    pub cpu_history: VecDeque<u64>, // average CPU %, one point per refresh
+    pub mem_history: VecDeque<u64>, // memory in use %
+    pub rx_history: VecDeque<u64>,  // bytes/s received
+    pub tx_history: VecDeque<u64>,  // bytes/s sent
+    pub net_rate: (u64, u64),       // current (received, sent) bytes/s
     pub alerts: Vec<Alert>,
     busy_since: HashMap<(i32, u64), Instant>, // when each process became very busy
 }
@@ -180,7 +186,7 @@ impl App {
             message: None,
             system: system_now,
             cpu_percent,
-                        view: View::Processes,
+            view: View::Processes,
             group_table: TableState::default().with_selected(Some(0)),
             alert_table: TableState::default().with_selected(Some(0)),
             cpu_history: VecDeque::new(),
@@ -199,13 +205,18 @@ impl App {
 
     /// New reading of /proc; keeps the highlight on the same process.
     pub fn refresh(&mut self) {
-
         let system_now = system::load();
         let elapsed = self.last_refresh.elapsed().as_secs_f64().max(0.001);
         self.cpu_percent = system::cpu_usage(&self.system, &system_now);
         self.net_rate = (
-            (system_now.net_rx_bytes.saturating_sub(self.system.net_rx_bytes) as f64 / elapsed) as u64,
-            (system_now.net_tx_bytes.saturating_sub(self.system.net_tx_bytes) as f64 / elapsed) as u64,
+            (system_now
+                .net_rx_bytes
+                .saturating_sub(self.system.net_rx_bytes) as f64
+                / elapsed) as u64,
+            (system_now
+                .net_tx_bytes
+                .saturating_sub(self.system.net_tx_bytes) as f64
+                / elapsed) as u64,
         );
         self.system = system_now;
         self.record_history();
@@ -227,7 +238,7 @@ impl App {
         self.update_alerts();
     }
 
-        // One point per refresh for each Performance graph.
+    // One point per refresh for each Performance graph.
     fn record_history(&mut self) {
         let cores = self.cpu_percent.len().max(1) as f64;
         let cpu = self.cpu_percent.iter().sum::<f64>() / cores;
@@ -252,7 +263,12 @@ impl App {
         for k in busy {
             self.busy_since.entry(k).or_insert(now); // newly busy → start the clock
         }
-        self.alerts = alerts::check(&self.snapshot.processes, &self.system, &self.busy_since, now);
+        self.alerts = alerts::check(
+            &self.snapshot.processes,
+            &self.system,
+            &self.busy_since,
+            now,
+        );
     }
 
     /// The program groups (computed from the current snapshot).
@@ -265,6 +281,7 @@ impl App {
         match key {
             KeyCode::Char('q') => self.running = false,
             KeyCode::Tab => self.view = self.view.next(),
+            KeyCode::Char('h') | KeyCode::F(1) => self.mode = Mode::Help,
             KeyCode::BackTab => self.view = self.view.previous(), // Shift + Tab
             KeyCode::Char(c @ '1'..='4') => {
                 if let Some(view) = View::from_digit(c) {
@@ -314,7 +331,9 @@ impl App {
                     self.filter.clear(); // make sure a filter doesn't hide it
                     self.reorder();
                     self.select_pid(pid);
-                    self.message = Some(format!(" Showing PID {pid} from the alert · k to act on it"));
+                    self.message = Some(format!(
+                        " Showing PID {pid} from the alert · k to act on it"
+                    ));
                 }
             }
             _ => {}
@@ -375,11 +394,20 @@ impl App {
             Mode::ConfirmRenice { target, new_nice } => {
                 self.key_confirm_renice(key, target, new_nice)
             }
+            Mode::Help => {
+                // Any of these closes the help; other keys are ignored while it's open.
+                if matches!(
+                    key,
+                    KeyCode::Esc | KeyCode::Char('h') | KeyCode::F(1) | KeyCode::Char('q')
+                ) {
+                    self.mode = Mode::Normal;
+                }
+            }
         }
     }
 
     fn key_normal(&mut self, key: KeyCode) {
-                if self.key_common(key) {
+        if self.key_common(key) {
             return;
         }
         match self.view {

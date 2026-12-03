@@ -31,7 +31,11 @@ pub fn check(
     now: Instant,
 ) -> Vec<Alert> {
     let mut alerts = Vec::new();
-    let warn = |text: String, pid: Option<i32>| Alert { level: Level::Warning, text, pid };
+    let warn = |text: String, pid: Option<i32>| Alert {
+        level: Level::Warning,
+        text,
+        pid,
+    };
 
     // 1. Memory almost full.
     if sys.mem_total_kb > 0 {
@@ -43,7 +47,10 @@ pub fn check(
                 pid: None,
             });
         } else if available < 20.0 {
-            alerts.push(warn(format!("Memory getting low: {available:.0}% available"), None));
+            alerts.push(warn(
+                format!("Memory getting low: {available:.0}% available"),
+                None,
+            ));
         }
     }
 
@@ -81,7 +88,10 @@ pub fn check(
     }
 
     // 4. Zombies, with the parent that should collect them (the process you can act on).
-    let zombies: Vec<&Process> = procs.iter().filter(|p| p.state == ProcState::Zombie).collect();
+    let zombies: Vec<&Process> = procs
+        .iter()
+        .filter(|p| p.state == ProcState::Zombie)
+        .collect();
     if let Some(first) = zombies.first() {
         let parent = procs
             .iter()

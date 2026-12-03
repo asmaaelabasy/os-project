@@ -18,12 +18,19 @@ fn proc(pid: i32, ppid: i32, name: &str, state: ProcState, cpu: f64) -> Process 
 }
 
 fn sys(total: u64, available: u64) -> SystemInfo {
-    SystemInfo { mem_total_kb: total, mem_available_kb: available, ..Default::default() }
+    SystemInfo {
+        mem_total_kb: total,
+        mem_available_kb: available,
+        ..Default::default()
+    }
 }
 
 #[test]
 fn low_memory_is_critical_and_listed_first() {
-    let procs = vec![proc(5, 4, "x", ProcState::Zombie, 0.0), proc(4, 1, "parent", ProcState::Sleeping, 0.0)];
+    let procs = vec![
+        proc(5, 4, "x", ProcState::Zombie, 0.0),
+        proc(4, 1, "parent", ProcState::Sleeping, 0.0),
+    ];
     let alerts = check(&procs, &sys(1000, 50), &HashMap::new(), Instant::now());
     assert_eq!(alerts[0].level, Level::Critical); // 5 % available
     assert!(alerts[1].text.contains("zombie"));

@@ -12,8 +12,9 @@ use ratatui::Frame;
 use ratatui::style::Color;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Cell, Clear, Paragraph, Row, Table, Wrap,BarChart, Sparkline, Tabs};
-
+use ratatui::widgets::{
+    BarChart, Block, Borders, Cell, Clear, Paragraph, Row, Sparkline, Table, Tabs, Wrap,
+};
 
 use std::collections::VecDeque;
 
@@ -108,12 +109,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     // 4. The status line, in order of importance, and the key hints for this view.
     let status = if let Some(error) = &app.refresh_error {
         error.clone()
-    } else if let Mode::Waiting { targets, since, forced } = &app.mode {
+    } else if let Mode::Waiting {
+        targets,
+        since,
+        forced,
+    } = &app.mode
+    {
         if *forced {
             format!(" Forcing {}…", describe(targets))
         } else {
             let left = GRACE.saturating_sub(since.elapsed()).as_secs() + 1;
-            format!(" Asking {} to close… {left} s   (f force now · Esc stop waiting)", describe(targets))
+            format!(
+                " Asking {} to close… {left} s   (f force now · Esc stop waiting)",
+                describe(targets)
+            )
         }
     } else if app.mode == Mode::Filtering {
         format!(" Filter: {}█   (Enter keep · Esc clear)", app.filter)
@@ -127,13 +136,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             app.snapshot.processes.len()
         )
     } else if let Some(first) = app.snapshot.problems.first() {
-        format!(" ⚠ {} unreadable · first: {first}", app.snapshot.problems.len())
+        format!(
+            " ⚠ {} unreadable · first: {first}",
+            app.snapshot.problems.len()
+        )
     } else {
         format!(" ✓ All {} processes read", app.snapshot.processes.len())
     };
     let hints = match app.view {
         View::Processes => {
-            " ↑↓ move · k end · p pause · =/- priority · t tree · / filter · s/S sort · Tab/1-4 views · q quit"
+            " ↑↓ move · k end · p pause · =/- priority · t tree · / filter · s/S sort · Tab/1-4 views · h help · q quit"
         }
         View::Groups => " ↑↓ move · Enter show its processes · Tab/1-4 views · q quit",
         View::Performance => " Tab/1-4 views · q quit",
@@ -145,6 +157,38 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     if let Some((title, lines)) = popup_text(app) {
         draw_popup(frame, &title, &lines);
     }
+}
+/// The help box: every key, then what each state and number means.
+/// Lines are kept within 74 characters so they never wrap inside the box.
+pub(crate) fn help_lines() -> Vec<String> {
+    [
+        "Move       ↑ ↓  PgUp PgDn  Home End",
+        "Tabs       Tab / Shift+Tab, or 1 Processes · 2 Groups · 3 Performance",
+        "           · 4 Alerts",
+        "View       / filter (Enter keep, Esc clear) · s sort · S reverse · t tree",
+        "Act        k end · p pause/resume · = less priority · - more priority",
+        "End box    Enter this only · v family · t whole family · c children only",
+        "           s stop service · r resume, then end · p pause · Esc cancel",
+        "Locked     type yes (or stop, for a service), then Enter",
+        "Countdown  f force now · Esc stop waiting",
+        "Groups     Enter shows the program's processes",
+        "Alerts     Enter jumps to the process",
+        "Quit       q or Ctrl+C",
+        "",
+        "States     running    using the CPU, or ready to",
+        "           sleeping   waiting for something (input, a timer, a program)",
+        "           disk-wait  waiting for the disk; cannot be interrupted",
+        "           stopped    paused (p resumes it)",
+        "           zombie     finished; its parent has not collected it",
+        "           idle       an idle kernel thread",
+        "Numbers    CPU% 100 = one full core · NI -20 most priority, 19 least",
+        "Rights     chosen at start: lpm --admin or lpm --user",
+        "",
+        "[Esc] or [h] close",
+    ]
+    .iter()
+    .map(|line| line.to_string())
+    .collect()
 }
 // The title and text of the confirmation box for the current mode (None = no box).
 fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
@@ -236,6 +280,7 @@ fn popup_text(app: &App) -> Option<(String, Vec<String>)> {
                 "[Enter] Apply   [Esc] Cancel".to_string(),
             ],
         )),
+        Mode::Help => Some((" Help ".to_string(), help_lines())),
         _ => None,
     }
 }
@@ -552,11 +597,20 @@ fn tab_titles(app: &App) -> Vec<Line<'static>> {
     } else {
         let critical = app.alerts.iter().any(|a| a.level == Level::Critical);
         let color = if critical { Color::Red } else { Color::Yellow };
-        Span::styled(format!(" ⚠ {}", app.alerts.len()), tint(color).add_modifier(Modifier::BOLD))
+        Span::styled(
+            format!(" ⚠ {}", app.alerts.len()),
+            tint(color).add_modifier(Modifier::BOLD),
+        )
     };
     vec![
-        Line::from(vec![Span::raw("1 Processes "), Span::styled(app.rows.len().to_string(), tint(Color::Cyan))]),
-        Line::from(vec![Span::raw("2 Groups "), Span::styled(app.groups().len().to_string(), tint(Color::Cyan))]),
+        Line::from(vec![
+            Span::raw("1 Processes "),
+            Span::styled(app.rows.len().to_string(), tint(Color::Cyan)),
+        ]),
+        Line::from(vec![
+            Span::raw("2 Groups "),
+            Span::styled(app.groups().len().to_string(), tint(Color::Cyan)),
+        ]),
         Line::from("3 Performance"),
         Line::from(vec![Span::raw("4 Alerts"), badge]),
     ]
@@ -626,7 +680,11 @@ fn draw_processes(frame: &mut Frame, app: &mut App, area: Rect) {
     } else {
         format!("sorted by {} {arrow}", sort_label(app.sort_by))
     };
-    let filter = if app.filter.is_empty() { String::new() } else { format!(" · filter \"{}\"", app.filter) };
+    let filter = if app.filter.is_empty() {
+        String::new()
+    } else {
+        format!(" · filter \"{}\"", app.filter)
+    };
     let table_title = format!(" Processes · {} shown · {view}{filter} ", app.rows.len());
 
     let table = Table::new(rows, widths)
@@ -719,7 +777,11 @@ fn draw_performance(frame: &mut Frame, app: &App, area: Rect) {
     };
     frame.render_widget(
         BarChart::default()
-            .block(Block::default().borders(Borders::ALL).title(format!(" Each core (%){pressure} ")))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(format!(" Each core (%){pressure} ")),
+            )
             .data(bars.as_slice())
             .bar_width(3)
             .bar_gap(1)
@@ -766,14 +828,18 @@ fn draw_performance(frame: &mut Frame, app: &App, area: Rect) {
         human_kb(sys.swap_total_kb)
     ));
     frame.render_widget(
-        Paragraph::new(vec![composition, legend])
-            .block(Block::default().borders(Borders::ALL).title(" Memory composition ")),
+        Paragraph::new(vec![composition, legend]).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Memory composition "),
+        ),
         mem_split,
     );
 
     // Network: received and sent, side by side.
     let [rx_area, tx_area] =
-        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(net_area);
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .areas(net_area);
     let rx = last(&app.rx_history, rx_area.width.saturating_sub(2));
     let tx = last(&app.tx_history, tx_area.width.saturating_sub(2));
     frame.render_widget(
@@ -829,7 +895,11 @@ fn draw_alerts(frame: &mut Frame, app: &mut App, area: Rect) {
             ])
         })
         .collect();
-    let widths = [Constraint::Length(11), Constraint::Min(30), Constraint::Length(12)];
+    let widths = [
+        Constraint::Length(11),
+        Constraint::Min(30),
+        Constraint::Length(12),
+    ];
     let title = format!(" Alerts · {} · Enter shows the process ", app.alerts.len());
     let table = Table::new(rows, widths)
         .header(header)
@@ -859,7 +929,11 @@ fn human_rate(bytes_per_sec: u64) -> String {
 }
 
 fn short_secs(s: u64) -> String {
-    if s >= 60 { format!("{} min", s / 60) } else { format!("{s} s") }
+    if s >= 60 {
+        format!("{} min", s / 60)
+    } else {
+        format!("{s} s")
+    }
 }
 
 // ---- Process table colours (skip these three if you already added them) ----

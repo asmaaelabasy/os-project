@@ -27,7 +27,10 @@ pub fn by_name(procs: &[Process]) -> Vec<Group> {
     }
     let mut groups: Vec<Group> = map.into_values().collect();
     groups.sort_by(|a, b| {
-        b.cpu.total_cmp(&a.cpu).then(b.rss_kb.cmp(&a.rss_kb)).then(a.name.cmp(&b.name))
+        b.cpu
+            .total_cmp(&a.cpu)
+            .then(b.rss_kb.cmp(&a.rss_kb))
+            .then(a.name.cmp(&b.name))
     });
     groups
 }

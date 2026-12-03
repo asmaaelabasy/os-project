@@ -40,3 +40,16 @@ fn wrong_password_counts_tries() {
     assert_eq!(tries_left_text(2), "✗ Wrong password (2 tries left)");
     assert_eq!(tries_left_text(1), "✗ Wrong password (1 try left)");
 }
+
+#[test]
+fn help_fits_the_box_without_wrapping() {
+    for line in help_lines() {
+        assert!(line.chars().count() <= 74, "help line too long: {line}");
+    }
+}
+
+#[test]
+fn help_ends_with_how_to_close_it() {
+    let lines = help_lines();
+    assert!(lines.last().unwrap().contains("Esc"));
+}
