@@ -5,3 +5,9 @@
 
 # Build output
 lpm/target/
+
+# Local-only docs, test output and benchmark results
+lpm/docs/
+lpm/test-results/
+lpm/bench-results.csv
+lpm/TESTING-GUIDE.md
