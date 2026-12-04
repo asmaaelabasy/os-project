@@ -61,3 +61,6 @@ pub struct Process {
     pub nice: i64,        // stat field 19 (−20 … 19)
     pub command: String,  // full command line, or [name] for kernel threads/zombies
 }
+
+#[cfg(test)]
+mod tests;

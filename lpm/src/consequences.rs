@@ -59,14 +59,14 @@ pub fn assess(pid: i32, owner: &str) -> Findings {
                 .iter()
                 .filter_map(|f| socket_inode(&f.target))
                 .collect();
-            let tcp = ports_of(&inodes, ["/proc/net/tcp", "/proc/net/tcp6"], TCP_LISTEN);
+            let tcp = ports_of(pid, &inodes, ["tcp", "tcp6"], TCP_LISTEN);
             if !tcp.is_empty() {
                 warnings.push(format!(
                     "⚠ It's listening on port {} (TCP): programs connected to it will lose their connection.",
                     port_list(&tcp)
                 ));
             }
-            let udp = ports_of(&inodes, ["/proc/net/udp", "/proc/net/udp6"], UDP_UNCONNECTED);
+            let udp = ports_of(pid, &inodes, ["udp", "udp6"], UDP_UNCONNECTED);
             if !udp.is_empty() {
                 warnings.push(format!(
                     "⚠ It's receiving on UDP port {}: programs sending to it will get no answer.",
@@ -247,15 +247,17 @@ fn socket_inode(target: &str) -> Option<u64> {
         .ok()
 }
 
-/// The ports where this process waits for others: its socket inodes, matched in two /proc/net
-/// tables (IPv4 and IPv6) in the given state.
-fn ports_of(inodes: &HashSet<u64>, files: [&str; 2], state: &str) -> Vec<u16> {
+/// The ports where this process waits for others: its socket inodes, matched in two tables
+/// (IPv4 and IPv6) in the given state. /proc/<pid>/net/ shows the network namespace of the
+/// PROCESS (a container's, for example); /proc/net/ would show LPM's own.
+fn ports_of(pid: i32, inodes: &HashSet<u64>, tables: [&str; 2], state: &str) -> Vec<u16> {
     if inodes.is_empty() {
         return Vec::new();
     }
     let mut ports = Vec::new();
-    for file in files {
-        let text = fs::read_to_string(file).unwrap_or_default();
+    for table in tables {
+        // Missing or unreadable (process ended, no IPv6): nothing found there, not an error.
+        let text = fs::read_to_string(format!("/proc/{pid}/net/{table}")).unwrap_or_default();
         ports.extend(parse_listening(&text, inodes, state));
     }
     ports.sort_unstable();

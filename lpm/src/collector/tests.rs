@@ -57,3 +57,48 @@ fn still_running_checks_pid_and_start_time() {
     assert!(!still_running(me, start + 1)); // same PID, different start time: a different process
     assert!(!still_running(999_999_999, 0)); // no such PID
 }
+
+// ---- On the live system ----
+
+#[test]
+fn a_scan_finds_this_process_with_its_details() {
+    let me = std::process::id() as i32;
+    let snap = load().unwrap();
+    assert!(snap.processes.windows(2).all(|w| w[0].pid < w[1].pid)); // sorted by PID
+    let p = snap.processes.iter().find(|p| p.pid == me).expect("own process listed");
+    assert_eq!(p.uid, crate::actions::my_uid());
+    assert!(p.rss_kb > 0);
+    assert!(!p.command.is_empty());
+    assert_eq!(fresh(me).unwrap().start_time, p.start_time);
+    assert!(fresh(999_999_999).is_none());
+}
+
+#[test]
+fn cpu_percent_comes_from_two_scans() {
+    let first = load().unwrap();
+    let mut x = 0u64;
+    for i in 0..30_000_000u64 {
+        x = x.wrapping_add(i * i); // use some CPU between the two scans
+    }
+    std::hint::black_box(x);
+    let mut second = load().unwrap();
+    calculate_cpu(&first, &mut second);
+    let me = std::process::id() as i32;
+    let p = second.processes.iter().find(|p| p.pid == me).unwrap();
+    assert!(p.cpu_percent > 0.0);
+    assert!(ticks_per_second() > 0.0);
+}
+
+#[test]
+fn problems_are_described_in_words() {
+    let p = Problem::BadFormat { pid: 7, file: "stat" };
+    assert_eq!(p.to_string(), "PID 7: unexpected format in /proc/7/stat");
+    let e = Problem::Unreadable {
+        pid: 7,
+        file: "status",
+        error: io::Error::from_raw_os_error(13),
+    };
+    assert!(e.to_string().starts_with("PID 7: cannot read /proc/7/status"));
+    let l = Problem::ListEntry { error: io::Error::from_raw_os_error(5) };
+    assert!(l.to_string().starts_with("cannot read an entry of /proc"));
+}

@@ -69,6 +69,20 @@ fn udp_ports_are_the_unconnected_sockets() {
 }
 
 #[test]
+fn own_listening_port_is_found_in_own_namespace() {
+    // A real socket of this test process, found through /proc/<pid>/fd and /proc/<pid>/net/tcp.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let pid = std::process::id() as i32;
+    let inodes: HashSet<u64> = open_files(pid)
+        .unwrap()
+        .iter()
+        .filter_map(|f| socket_inode(&f.target))
+        .collect();
+    assert!(ports_of(pid, &inodes, ["tcp", "tcp6"], TCP_LISTEN).contains(&port));
+}
+
+#[test]
 fn services_are_found_in_cgroup() {
     assert_eq!(
         service_of("0::/system.slice/cron.service\n"),
@@ -111,4 +125,39 @@ fn user_services_under_root_name_the_owner() {
         manager_args(true, true, "alice"),
         vec!["--user", "--machine=alice@"]
     );
+}
+
+// ---- assess() on this test process: a real port and a real file open for writing ----
+
+#[test]
+fn real_port_and_written_file_are_reported() {
+    let _listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let path = std::env::temp_dir().join(format!("lpm-test-{}.log", std::process::id()));
+    let _file = std::fs::File::create(&path).unwrap();
+    let found = assess(std::process::id() as i32, "me");
+    let _ = std::fs::remove_file(&path);
+    assert!(found.warnings.iter().any(|w| w.contains("listening on port")), "{:?}", found.warnings);
+    assert!(found.warnings.iter().any(|w| w.contains("open for writing")), "{:?}", found.warnings);
+}
+
+#[test]
+fn unreadable_process_is_said_so() {
+    if crate::actions::my_uid() == 0 {
+        return; // root can read every process
+    }
+    let found = assess(1, "root");
+    assert!(found.warnings.iter().any(|w| w.contains("Can't check")));
+}
+
+#[test]
+fn stopping_a_missing_service_fails_cleanly() {
+    let s = Service {
+        unit: "lpm-no-such-unit-for-tests.service".into(),
+        user: true,
+        can_stop: true,
+        owner: "me".into(),
+    };
+    // No such unit (or no systemctl at all): an error sentence, never a panic.
+    assert!(stop_service(&s).is_err());
+    let _ = restart_policy(&s); // runs `systemctl show`; the value depends on the system
 }

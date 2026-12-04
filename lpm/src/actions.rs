@@ -41,18 +41,38 @@ pub fn send_signal(pid: i32, signal: Signal) -> Result<(), String> {
         Err(explain_error(io::Error::last_os_error(), signal.name()))
     }
 }
-/// Sets the nice value (−20 … 19) with the setpriority() system call.
-pub fn set_nice(pid: i32, nice: i32) -> Result<(), String> {
-    // SAFETY: setpriority() only takes numbers.
-    let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, pid as libc::id_t, nice) };
-    if rc == 0 {
-        Ok(())
-    } else {
-        Err(explain_error(
-            io::Error::last_os_error(),
-            "changing the priority",
-        ))
+/// Sets the nice value (−20 … 19) of EVERY thread of `pid`, with setpriority().
+/// On Linux nice belongs to each thread: setpriority(PRIO_PROCESS, pid) alone changes only the
+/// main thread. Returns how many threads were changed.
+pub fn set_nice(pid: i32, nice: i32) -> Result<usize, String> {
+    const WHAT: &str = "changing the priority";
+    let tasks = std::fs::read_dir(format!("/proc/{pid}/task")).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            explain_error(io::Error::from_raw_os_error(libc::ESRCH), WHAT)
+        } else {
+            explain_error(e, WHAT)
+        }
+    })?;
+    let mut changed = 0;
+    for entry in tasks.flatten() {
+        let Ok(tid) = entry.file_name().to_string_lossy().parse::<libc::id_t>() else {
+            continue;
+        };
+        // SAFETY: setpriority() only takes numbers.
+        let rc = unsafe { libc::setpriority(libc::PRIO_PROCESS, tid, nice) };
+        if rc == 0 {
+            changed += 1;
+            continue;
+        }
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(explain_error(error, WHAT)); // EPERM / EACCES: same sentences as before
+        } // ESRCH: that thread just ended, which is fine
     }
+    if changed == 0 {
+        return Err(explain_error(io::Error::from_raw_os_error(libc::ESRCH), WHAT));
+    }
+    Ok(changed)
 }
 
 /// The effective user ID of the LPM itself (0 = root).

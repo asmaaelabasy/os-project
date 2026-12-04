@@ -6,6 +6,48 @@ LPM lists every process on the machine and refreshes every 2 seconds. It can end
 
 LPM reads everything from `/proc`. It needs Linux, and nothing else is installed with it.
 
+## Deliverables
+
+| Deliverable | Where |
+|---|---|
+| Source code | [src/](src/) (Rust, one module per file; unit tests in `src/<module>/tests.rs`) |
+| Build and run instructions | This file: [Quick start](#quick-start), [Build from source](#build-from-source), [Run](#run) |
+| Stand-alone executable | `lpm-0.1.0-linux-x86_64.tar.gz`: one compiled program. It needs only the system C library (glibc), no Rust and no other packages. Build it with `packaging/build-release.sh` (see [Build the release package](#build-the-release-package)) |
+| Final report | [docs/report/report.tex](docs/report/report.tex), with screenshots in [docs/report/screenshots/](docs/report/screenshots/) |
+| Supporting documents | [docs/architecture.md](docs/architecture.md) (design), [docs/release.md](docs/release.md) (packaging), [TESTING-GUIDE.md](TESTING-GUIDE.md) (tests) |
+
+## Requirements
+
+| To | You need |
+|---|---|
+| Run the executable | Linux on x86_64, glibc the same as or newer than the build machine's (`ldd --version`), a terminal (80 × 24 characters or larger recommended) |
+| Build from source | The above, plus Rust 1.88 or newer (`cargo --version`). Install it from <https://rustup.rs> |
+| Use administrator mode | `sudo` rights on the machine |
+
+Windows users can run LPM inside WSL 2 (for example Ubuntu).
+
+## Quick start
+
+With the release package:
+
+```sh
+tar xzf lpm-0.1.0-linux-x86_64.tar.gz
+cd lpm
+sudo ./install.sh      # copies the program to /usr/local/bin/lpm
+lpm                    # start it, then choose normal user or administrator
+```
+
+From source:
+
+```sh
+git clone https://github.com/asmaaelabasy/os-project.git
+cd os-project/lpm
+cargo build --release
+./target/release/lpm --user
+```
+
+Press `h` inside LPM for help and `q` to quit.
+
 ## Features
 
 ### Four views
@@ -78,11 +120,57 @@ LPM runs either as a normal user (it acts only on your own processes) or as admi
 - `h` opens the help: every key, and what each state and number means.
 - Colours are turned off when the `NO_COLOR` environment variable is set.
 
-## Run the release
+## Build from source
 
-### From the release package
+Run every command from the `lpm/` folder.
 
-The package is a file named `lpm-<version>-linux-<arch>.tar.gz`. It holds the compiled program, two app-menu launchers, and the install and uninstall scripts.
+1. Check the Rust version (1.88 or newer):
+
+   ```sh
+   cargo --version
+   ```
+
+2. Run the unit tests. All of them must pass:
+
+   ```sh
+   cargo test
+   ```
+
+3. Build the optimised program:
+
+   ```sh
+   cargo build --release
+   ```
+
+   The executable is `target/release/lpm`. Symbol names are stripped and link-time optimisation is on (see `Cargo.toml`).
+
+4. Check it works:
+
+   ```sh
+   ./target/release/lpm --version      # prints: lpm 0.1.0
+   ./target/release/lpm --once | head  # prints the table header and the first processes
+   ```
+
+### Build the release package
+
+```sh
+packaging/build-release.sh
+```
+
+The script runs the tests, builds the optimised program and writes `target/release-pkg/lpm-<version>-linux-<arch>.tar.gz`. The package contains:
+
+| File | Purpose |
+|---|---|
+| `lpm` | The stand-alone executable |
+| `install.sh` | Copies `lpm` to `/usr/local/bin/` and the launchers to the app menu |
+| `uninstall.sh` | Removes exactly those three files |
+| `lpm.desktop`, `lpm-admin.desktop` | App-menu launchers: "LPM" (normal user) and "LPM (Administrator)" |
+
+It contains no source code. Rebuild the package after every source change, so the executable matches the code.
+
+## Run
+
+### Installed from the package
 
 ```sh
 tar xzf lpm-0.1.0-linux-x86_64.tar.gz
@@ -91,30 +179,27 @@ sudo ./install.sh      # program → /usr/local/bin/lpm, launchers → app menu
 lpm                    # start it
 ```
 
-To remove it: `sudo ./uninstall.sh`, from the same folder.
+You can also start it from the app menu: **LPM** or **LPM (Administrator)**.
 
-The program is built against the build machine's C library (glibc). The target machine needs the same or a newer one; `ldd --version` shows it.
+To remove it, run `sudo ./uninstall.sh` from the same folder.
 
-### Build the package yourself
-
-You need Rust 1.88 or newer (`cargo --version`).
+### Without installing
 
 ```sh
-cd lpm
-packaging/build-release.sh
+./target/release/lpm --user     # normal user
+./target/release/lpm --once     # one table, then exit
 ```
 
-The script runs the tests, builds an optimised program and writes `target/release-pkg/lpm-<version>-linux-<arch>.tar.gz`. Then install it as above.
+Administrator mode and the app-menu launchers expect the program at `/usr/local/bin/lpm`. Install it there to use them: see [docs/release.md](docs/release.md).
 
-### Run without installing
+### Troubleshooting
 
-```sh
-cd lpm
-cargo build --release
-./target/release/lpm --user
-```
-
-Administrator mode and the app-menu launchers expect the program at `/usr/local/bin/lpm`. Install it there for those: see [docs/release.md](docs/release.md).
+| Problem | Fix |
+|---|---|
+| `GLIBC_2.xx not found` when starting the package's `lpm` | The target machine's C library is older than the build machine's. Build from source on that machine |
+| The screen looks broken or cut off | Make the terminal larger (80 × 24 characters or more) |
+| Administrator password refused | LPM continues as a normal user and says so in the status line. Check that your account can use `sudo` |
+| `Permission denied: … only allowed on your own processes` | As a normal user you can act only on your own processes. Start `lpm --admin` |
 
 ## Command-line options
 
@@ -144,7 +229,50 @@ An unknown option, or `--admin` together with `--user`, is refused with exit cod
 | `h` or `F1` | Help |
 | `q` or `Ctrl+C` | Quit |
 
+## Testing
+
+| Part | Command | Result |
+|---|---|---|
+| Unit tests | `cargo test` | Pass/fail per test, in the terminal |
+| Latency, stress and robustness tests (about 10 minutes) | `bash run_tests.sh` | `test-results/<date-time>/report.md`, `.csv`, `.tex` |
+| CPU and memory cost compared with `top` and `htop` | `bash bench.sh 60 ./target/release/lpm` | `bench-results.csv` |
+| Manual on-screen checks | Follow [TESTING-GUIDE.md](TESTING-GUIDE.md) | Result column of the report's test-case table |
+
+Build the release program (`cargo build --release`) before `run_tests.sh` and `bench.sh`. Close any other LPM, `top` or `htop` while they run.
+
+## Project layout
+
+```
+lpm/
+├── Cargo.toml            package name, version, dependencies (ratatui, libc)
+├── src/
+│   ├── main.rs           start-up, main loop, key handling
+│   ├── cli.rs            command-line options
+│   ├── collector.rs      reads /proc/<pid>/stat, status, cmdline; CPU %
+│   ├── system.rs         whole-machine CPU, memory, swap, load, network
+│   ├── process.rs        the Process record
+│   ├── app.rs            application state between refreshes
+│   ├── ui.rs             drawing every view (ratatui)
+│   ├── tree.rs           parent/child tree view
+│   ├── groups.rs         one row per program
+│   ├── alerts.rs         alert rules
+│   ├── safety.rs         refuse / confirm / warn rules before acting
+│   ├── consequences.rs   services, ports, open files, children
+│   ├── actions.rs        sending signals, changing priority
+│   ├── users.rs          user names from UIDs
+│   └── <module>/tests.rs unit tests for each module
+├── packaging/            build-release.sh, install.sh, uninstall.sh
+├── lpm.desktop, lpm-admin.desktop   app-menu launchers
+├── run_tests.sh, bench.sh, TESTING-GUIDE.md   testing
+└── docs/
+    ├── architecture.md   how the code works, module by module
+    ├── release.md        packaging, installing, updating, uninstalling
+    └── report/           final report (report.tex) and screenshots
+```
+
 ## More
 
 - [docs/release.md](docs/release.md): building, packaging, installing, updating and uninstalling
 - [docs/architecture.md](docs/architecture.md): how the code works, module by module
+- [TESTING-GUIDE.md](TESTING-GUIDE.md): every test, step by step
+- [docs/report/report.tex](docs/report/report.tex): final report

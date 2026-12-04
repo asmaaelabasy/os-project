@@ -98,3 +98,60 @@ fn a_system_starting_at_500_is_respected() {
     // On such a system, UID 700 is a normal user, not a system account.
     assert!(system_reason(&target(70, 700, "alice"), 0, "", 500).is_none());
 }
+
+// ---- assess() on real processes ----
+
+fn real_target(pid: i32) -> Target {
+    let f = collector::fresh(pid).expect("process exists");
+    Target {
+        pid,
+        start_time: f.start_time,
+        name: "x".to_string(),
+        owner: "someone".to_string(),
+        uid: crate::actions::my_uid(),
+        nice: 0,
+        paused: false,
+    }
+}
+
+#[test]
+fn lpm_itself_is_blocked() {
+    let snap = collector::load().unwrap();
+    let t = real_target(std::process::id() as i32);
+    assert!(matches!(assess(&t, &snap), Verdict::Block { message, .. } if message.contains("LPM itself")));
+}
+
+#[test]
+fn ended_or_reused_pid_is_blocked() {
+    let snap = collector::load().unwrap();
+    let mut t = real_target(std::process::id() as i32);
+    t.start_time += 1; // same PID, other start time
+    assert!(matches!(assess(&t, &snap), Verdict::Block { message, .. } if message.contains("different process")));
+    t.pid = 999_999_999;
+    assert!(matches!(assess(&t, &snap), Verdict::Block { message, .. } if message.contains("already ended")));
+}
+
+#[test]
+fn ordinary_child_is_allowed_and_paused_child_is_warned() {
+    let mut child = std::process::Command::new("sleep").arg("300").spawn().unwrap();
+    let pid = child.id() as i32;
+    let snap = collector::load().unwrap();
+    let verdict = assess(&real_target(pid), &snap);
+    assert!(matches!(verdict, Verdict::Allow { .. }));
+    unsafe { libc::kill(pid, libc::SIGSTOP) };
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let Verdict::Allow { warnings, .. } = assess(&real_target(pid), &snap) else {
+        panic!("blocked")
+    };
+    assert!(warnings.iter().any(|w| w.contains("paused")));
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[test]
+fn pid_1_needs_yes() {
+    let snap = collector::load().unwrap();
+    let mut t = real_target(1);
+    t.uid = 0;
+    assert!(matches!(assess(&t, &snap), Verdict::Allow { needs_yes: true, .. }));
+}

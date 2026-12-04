@@ -64,10 +64,20 @@ fn main() -> std::io::Result<()> {
 
     let mut app = app::App::new(users)?;
     app.message = notice;
-    let mut terminal = ratatui::init(); // take over the terminal
+    let mut terminal = open_terminal(); // take over the terminal
     let result = run(&mut terminal, &mut app);
     ratatui::restore(); // always give the terminal back
     result
+}
+
+/// Takes over the terminal. With no terminal (started by a script, a service, or with setsid),
+/// says so in one line and exits with code 1, instead of crashing.
+fn open_terminal() -> ratatui::DefaultTerminal {
+    ratatui::try_init().unwrap_or_else(|e| {
+        let _ = ratatui::try_restore(); // undo the part that may have worked (raw mode)
+        eprintln!("lpm: needs a terminal ({e}). For a plain table, use 'lpm --once'.");
+        std::process::exit(1);
+    })
 }
 
 const FALLBACK: &str = "running as a normal user";
@@ -83,7 +93,7 @@ enum Start {
 // The start screen (if `ask`) and the password box, all inside LPM's own screen.
 // The terminal is restored on EVERY way out, errors included.
 fn choose_rights(ask: bool) -> std::io::Result<Start> {
-    let mut terminal = ratatui::init();
+    let mut terminal = open_terminal();
     let result = start_screens(&mut terminal, ask);
     ratatui::restore();
     result
@@ -295,7 +305,7 @@ fn run_once(users: &users::Users) -> std::io::Result<()> {
     std::thread::sleep(Duration::from_secs(1));
     let mut second = collector::load()?;
     collector::calculate_cpu(&first, &mut second);
-    match ui::print_table(&second, users) {
+    match ui::print_table(&mut std::io::stdout().lock(), &second, users) {
         // The reader stopped early (e.g. `lpm --once | head`): a normal end, not an error.
         Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         result => result,

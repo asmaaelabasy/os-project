@@ -25,10 +25,9 @@ use crate::app::View;
 const USER_WIDTH: usize = 9;
 const FAMILY_SHOWN: usize = 12; // longest family list inside the End box
 
-// Prints one scan as a table, busiest first, followed by a summary.
+// Prints one scan as a table, busiest first, followed by a summary, into `out` (stdout in --once).
 // Returns write errors (e.g. a closed pipe in `lpm --once | head`) instead of panicking like println!.
-pub fn print_table(snapshot: &Snapshot, users: &Users) -> std::io::Result<()> {
-    let mut out = std::io::stdout().lock();
+pub fn print_table(out: &mut impl Write, snapshot: &Snapshot, users: &Users) -> std::io::Result<()> {
     let ticks_per_sec = collector::ticks_per_second();
     let mut rows: Vec<&Process> = snapshot.processes.iter().collect();
     rows.sort_by(|a, b| b.cpu_percent.total_cmp(&a.cpu_percent));

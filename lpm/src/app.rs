@@ -844,7 +844,7 @@ impl App {
             return;
         }
         self.message = Some(match actions::set_nice(t.pid, new_nice as i32) {
-            Ok(()) => format!(
+            Ok(_) => format!(
                 " ✓ {} ({}) priority: nice {} → {new_nice}",
                 t.name, t.pid, t.nice
             ),
