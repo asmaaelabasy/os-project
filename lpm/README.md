@@ -13,8 +13,7 @@ LPM reads everything from `/proc`. It needs Linux, and nothing else is installed
 | Source code | [src/](src/) (Rust, one module per file; unit tests in `src/<module>/tests.rs`) |
 | Build and run instructions | This file: [Quick start](#quick-start), [Build from source](#build-from-source), [Run](#run) |
 | Stand-alone executable | `lpm-0.1.0-linux-x86_64.tar.gz`: one compiled program. It needs only the system C library (glibc), no Rust and no other packages. Build it with `packaging/build-release.sh` (see [Build the release package](#build-the-release-package)) |
-| Final report | [docs/report/report.tex](docs/report/report.tex), with screenshots in [docs/report/screenshots/](docs/report/screenshots/) |
-| Supporting documents | [docs/architecture.md](docs/architecture.md) (design), [docs/release.md](docs/release.md) (packaging), [TESTING-GUIDE.md](TESTING-GUIDE.md) (tests) |
+| Test scripts | [run_tests.sh](run_tests.sh), [bench.sh](bench.sh), [lab.sh](lab.sh) (see [Testing](#testing)) |
 
 ## Requirements
 
@@ -190,7 +189,14 @@ To remove it, run `sudo ./uninstall.sh` from the same folder.
 ./target/release/lpm --once     # one table, then exit
 ```
 
-Administrator mode and the app-menu launchers expect the program at `/usr/local/bin/lpm`. Install it there to use them: see [docs/release.md](docs/release.md).
+Administrator mode and the app-menu launchers expect the program at `/usr/local/bin/lpm`. To put a build from source there:
+
+```sh
+sudo install -m 755 target/release/lpm /usr/local/bin/lpm
+/usr/local/bin/lpm --once | head -3    # check: prints the table header and the first processes
+```
+
+In administrator mode LPM restarts itself through `sudo` using its own program file, so a root-owned copy in `/usr/local/bin` is safer than one in your home folder.
 
 ### Troubleshooting
 
@@ -225,9 +231,21 @@ An unknown option, or `--admin` together with `--user`, is refused with exit cod
 | `t` | Tree view on or off |
 | `k` | End the process (opens the End box) |
 | `p` | Pause or resume |
-| `=` / `-` | Lower / raise priority |
+| `=` or `+` / `-` | Lower / raise priority |
 | `h` or `F1` | Help |
 | `q` or `Ctrl+C` | Quit |
+
+Inside the End box:
+
+| Key | Action |
+|---|---|
+| `t` / `c` | End the whole family (deepest first) / only the children |
+| `v` | Show or hide the list of children |
+| `s` | Stop the systemd service instead |
+| `r` | Resume a paused process first |
+| `Esc` | Cancel |
+
+During the 5-second countdown, or when LPM offers it afterwards, `f` forces the process to end with SIGKILL.
 
 ## Testing
 
@@ -236,9 +254,11 @@ An unknown option, or `--admin` together with `--user`, is refused with exit cod
 | Unit tests | `cargo test` | Pass/fail per test, in the terminal |
 | Latency, stress and robustness tests (about 10 minutes) | `bash run_tests.sh` | `test-results/<date-time>/report.md`, `.csv`, `.tex` |
 | CPU and memory cost compared with `top` and `htop` | `bash bench.sh 60 ./target/release/lpm` | `bench-results.csv` |
-| Manual on-screen checks | Follow [TESTING-GUIDE.md](TESTING-GUIDE.md) | Result column of the report's test-case table |
+| Manual on-screen checks | `source lab.sh`, then try each action on the lab processes in LPM | What LPM shows on screen |
 
 Build the release program (`cargo build --release`) before `run_tests.sh` and `bench.sh`. Close any other LPM, `top` or `htop` while they run.
+
+`lab.sh` starts a set of test processes to act on: a CPU hog, a sleeper, a parent with two children, a zombie, a paused process, a 300 MB memory user, processes blocked on a FIFO and a file lock, and a web server on port 8080. It prints their PIDs. Run `lab_cleanup` in the same shell to stop them all.
 
 ## Project layout
 
@@ -263,16 +283,5 @@ lpm/
 │   └── <module>/tests.rs unit tests for each module
 ├── packaging/            build-release.sh, install.sh, uninstall.sh
 ├── lpm.desktop, lpm-admin.desktop   app-menu launchers
-├── run_tests.sh, bench.sh, TESTING-GUIDE.md   testing
-└── docs/
-    ├── architecture.md   how the code works, module by module
-    ├── release.md        packaging, installing, updating, uninstalling
-    └── report/           final report (report.tex) and screenshots
+└── run_tests.sh, bench.sh, lab.sh   testing
 ```
-
-## More
-
-- [docs/release.md](docs/release.md): building, packaging, installing, updating and uninstalling
-- [docs/architecture.md](docs/architecture.md): how the code works, module by module
-- [TESTING-GUIDE.md](TESTING-GUIDE.md): every test, step by step
-- [docs/report/report.tex](docs/report/report.tex): final report
