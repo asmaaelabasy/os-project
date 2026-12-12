@@ -49,6 +49,41 @@ Press `h` inside LPM for help and `q` to quit.
 
 ## Features
 
+### Standard features and what LPM adds
+
+LPM covers what Linux users expect from `top` and `htop`. On top of that, it adds features that explain the system and protect it from mistakes.
+
+**Standard features (as in `top` and `htop`)**
+
+| Feature | In LPM |
+|---|---|
+| Process list with PID, user, priority, nice, state, CPU %, memory %, resident memory, CPU time, command | Processes view, refreshed every 2 seconds |
+| CPU, memory and swap bars, a bar per core, task counts, load average, uptime | System Info panel |
+| Sort by any column, reverse the order | `s` / `S` |
+| Filter by name or PID | `/` |
+| Parent/child tree | `t` |
+| End a process (SIGTERM, SIGKILL) | `k`, then `f` to force |
+| Pause and resume (SIGSTOP, SIGCONT) | `p` |
+| Change priority (nice) | `=` / `-` |
+| One-shot text output for scripts | `lpm --once` (like `top -b -n 1`) |
+
+**What LPM adds**
+
+| Feature | What it does |
+|---|---|
+| **Checks before ending a process** | Before any signal is sent, LPM shows what would be affected: a systemd service that will restart the process, TCP/UDP ports it serves, files it has open for writing, and child processes that would be left behind. |
+| **Refuses dangerous or wrong targets** | It won't end LPM itself, a process that has already ended, or a PID now reused by a different program. For PID 1, kernel threads, system processes and LPM's own shell or terminal, you must type `yes`. |
+| **Clear handling of zombies** | Instead of sending a signal that a zombie ignores, LPM points to the parent, which is the only process that can clear it. |
+| **Stop the service instead** | When systemd would just restart the process, `s` stops the whole service. |
+| **End a whole process family** | `t` ends the children deepest first, then the parent. `c` ends only the children. |
+| **Ending in two steps** | SIGTERM first with a 5-second countdown, and SIGKILL only if the process is still there. |
+| **Groups view** | One row per program, with its total CPU and memory (`python3: 3 processes, 320 MB`). |
+| **Performance view** | 10 minutes of history graphs for CPU, each core, memory (in use, cache, free) and network (received, sent). |
+| **Alerts view** | Flags memory almost full, programs waiting for CPU or memory, a process very busy for over a minute, and zombies. `Enter` jumps to the process. |
+| **Rights chosen once, safely** | Normal user or administrator is chosen at start. The password is typed inside LPM, never shown or placed on a command line, and wiped from memory after use. |
+| **Reports what it couldn't read** | The System Info panel counts processes that were unreadable or vanished during a refresh, so the list is never silently incomplete. |
+| **Built-in help** | `h` explains every key and what each state and number means. |
+
 ### Four views
 
 Press `Tab`, or `1` to `4`:
@@ -62,24 +97,9 @@ Press `Tab`, or `1` to `4`:
 
 A **System Info** panel above every view shows CPU, memory and swap bars, a bar per core, the number of tasks in each state, load average and uptime.
 
-An illustration of the Processes view (the values are made up):
+The Processes view:
 
-```
-┌ System Info ──────────────────────────────────────────────────────────────────┐
-│CPU  ████░░░░░░░░░░░░░░░░  18.2%  average of 8 cores │Tasks  214 total         │
-│Mem  ██████████░░░░░░░░░░  49.6%  3.88 / 7.82 GB     │       2 running · 211 sl│
-│Swap ░░░░░░░░░░░░░░░░░░░░   0.0%  0.00 / 2.00 GB     │Load   0.42 0.38 0.30    │
-└───────────────────────────────────────────────────────────────────────────────┘
- 1 Processes 214 │ 2 Groups 97 │ 3 Performance │ 4 Alerts ✓
-┌ Processes · 214 shown · sorted by CPU% ▼ ─────────────────────────────────────┐
-│  PID   USER      PRI NI  STATE     CPU%▼ MEM%  RES(KB)  TIME+     COMMAND     │
-│▶ 4516  alex      20  0   running   87.3  1.2   98304    3:12.40   python3 train│
-│  1203  alex      20  0   sleeping   4.1  3.9   312500   0:41.02   firefox     │
-│     1  root      20  0   sleeping   0.0  0.2   13120    0:02.11   /sbin/init  │
-└───────────────────────────────────────────────────────────────────────────────┘
- ✓ All 214 processes read
- ↑↓ move · k end · p pause · =/- priority · t tree · / filter · s/S sort · h help · q quit
-```
+![The LPM Processes view](screenshots/processes-view.png)
 
 ### Find a process
 
